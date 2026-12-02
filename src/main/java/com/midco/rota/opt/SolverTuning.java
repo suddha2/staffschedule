@@ -68,6 +68,13 @@ public final class SolverTuning {
 	 */
 	private int houseHistoryFullSharePct = 20;
 
+	/**
+	 * Variation: % of carried-over shifts held by non-permanent carers that change hands each
+	 * period (0 = off, every carry-over is kept). Permanent carers and pinned shifts are never
+	 * rotated. Set in solver_tuning (V047).
+	 */
+	private int rotateCarryOverPct = 0;
+
 	/** The tuning currently in force. Never null. */
 	public static SolverTuning current() {
 		return current;
@@ -179,5 +186,13 @@ public final class SolverTuning {
 
 	public void setHouseHistoryFullSharePct(int houseHistoryFullSharePct) {
 		this.houseHistoryFullSharePct = houseHistoryFullSharePct;
+	}
+
+	public int getRotateCarryOverPct() {
+		return rotateCarryOverPct;
+	}
+
+	public void setRotateCarryOverPct(int rotateCarryOverPct) {
+		this.rotateCarryOverPct = rotateCarryOverPct;
 	}
 }

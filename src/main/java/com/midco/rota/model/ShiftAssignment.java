@@ -87,6 +87,14 @@ public abstract class ShiftAssignment {
 	@Transient
 	private Integer seededEmployeeId;
 
+	/**
+	 * The carer who held this slot last period when it was picked to change hands this period
+	 * (variation, solver_tuning rotateCarryOverPct, V047). The "Rotated shift kept by the same
+	 * carer" soft rule then penalises giving it back to them. Null otherwise. Not persisted.
+	 */
+	@Transient
+	private Integer rotatedFromEmployeeId;
+
 	@Transient
 	private List<String> diagnosticReasons = new ArrayList<>();
 
@@ -173,6 +181,14 @@ public abstract class ShiftAssignment {
 
 	public void setSeededEmployeeId(Integer seededEmployeeId) {
 		this.seededEmployeeId = seededEmployeeId;
+	}
+
+	public Integer getRotatedFromEmployeeId() {
+		return rotatedFromEmployeeId;
+	}
+
+	public void setRotatedFromEmployeeId(Integer rotatedFromEmployeeId) {
+		this.rotatedFromEmployeeId = rotatedFromEmployeeId;
 	}
 
 	public Shift getShift() {

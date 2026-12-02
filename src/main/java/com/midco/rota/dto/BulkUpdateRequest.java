@@ -5,7 +5,6 @@ import java.time.LocalTime;
 import java.util.List;
 
 import com.midco.rota.util.Gender;
-import com.midco.rota.util.ShiftType;
 
 /**
  * Body of {@code PUT /api/shift-templates/bulk-update}.
@@ -23,16 +22,20 @@ import com.midco.rota.util.ShiftType;
  * This DTO makes the contract explicit so a mismatched body fails noisily
  * rather than silently.
  *
- * <p>{@code shiftType} on the selector is the <b>existing</b> type of the
- * templates being updated. Bulk update does not change shift type — the FE
- * enforces a read-only dropdown in bulk mode, and the BE here ignores any
- * attempt to do so.
+ * <p>{@code location} and {@code shiftType} on the selector are the <b>existing</b>
+ * house and type of the templates being updated; {@code startTime}/{@code endTime},
+ * when given, narrow it to one part of a split shift. A new house or type goes in
+ * {@code updates.location} / {@code updates.shiftType} and applies to every day.
+ * Shift type is a plain code so data-driven types (e.g. SHIFT_LEAD) work too.
  */
 public class BulkUpdateRequest {
 
 	private String location;
-	private ShiftType shiftType;
+	private String shiftType;
 	private String region;
+	/** Optional: the part of a split shift being edited, by its current start and end. */
+	private LocalTime startTime;
+	private LocalTime endTime;
 	private TemplateFieldUpdates updates;
 
 	public BulkUpdateRequest() {
@@ -46,12 +49,28 @@ public class BulkUpdateRequest {
 		this.location = location;
 	}
 
-	public ShiftType getShiftType() {
+	public String getShiftType() {
 		return shiftType;
 	}
 
-	public void setShiftType(ShiftType shiftType) {
+	public void setShiftType(String shiftType) {
 		this.shiftType = shiftType;
+	}
+
+	public LocalTime getStartTime() {
+		return startTime;
+	}
+
+	public void setStartTime(LocalTime startTime) {
+		this.startTime = startTime;
+	}
+
+	public LocalTime getEndTime() {
+		return endTime;
+	}
+
+	public void setEndTime(LocalTime endTime) {
+		this.endTime = endTime;
 	}
 
 	public String getRegion() {
@@ -86,6 +105,26 @@ public class BulkUpdateRequest {
 		private Integer empCount;
 		private Integer priority;
 		private Boolean active;
+		/** New house for every day of the cohort; null = keep. */
+		private String location;
+		/** New shift type code for every day of the cohort; null = keep. */
+		private String shiftType;
+
+		public String getLocation() {
+			return location;
+		}
+
+		public void setLocation(String location) {
+			this.location = location;
+		}
+
+		public String getShiftType() {
+			return shiftType;
+		}
+
+		public void setShiftType(String shiftType) {
+			this.shiftType = shiftType;
+		}
 
 		public LocalTime getStartTime() {
 			return startTime;

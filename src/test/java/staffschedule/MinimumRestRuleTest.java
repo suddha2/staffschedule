@@ -68,12 +68,14 @@ class MinimumRestRuleTest {
 
 	/** Shifts for one carer: a long day at a house gets its paired sleep-in when {@code sleepIn}. */
 	private static List<ShiftAssignment> shifts(Employee carer, Object[]... specs) {
-		List<ShiftAssignment> all = new ArrayList<>();
+		List<Shift> shifts = new ArrayList<>();
 		for (Object[] s : specs) {
 			LocalDate d = MON.plusDays((Integer) s[0]);
 			ShiftTemplate t = tpl((String) s[1], (ShiftType) s[2], (Integer) s[3], (Integer) s[4]);
-			all.add(ShiftAssignmentFactory.create(new Shift(d, t, 1)));
+			shifts.add(new Shift(d, t, 1));
 		}
+		// As the solve builds them: a sleep-in with no long day at its house that date is a standalone shift.
+		List<ShiftAssignment> all = ShiftAssignmentFactory.createAll(shifts);
 		ShiftAssignmentFactory.linkFollowerPairs(all);
 		all.forEach(sa -> sa.setEmployee(carer));
 		return all;
@@ -137,6 +139,36 @@ class MinimumRestRuleTest {
 		assertTrue(((WorkShiftAssignment) s.get(0)).getPairedFollower() != null, "sleep-in paired to its long day");
 		assertEquals(0, breaches(s, c));
 		assertFalse(RotaConstraintProvider.shortRestNextTo(List.of(s.get(0), s.get(1)), s.get(2), ELEVEN_HOURS));
+	}
+
+	@Test
+	void victoriaDayTo20ThenSleepInFrom22SameHouseBreaks() {
+		// V046: only a long day's own sleep-in is exempt; a day shift then a sleep-in needs the rest.
+		Employee c = carer();
+		List<ShiftAssignment> s = shifts(c, at(0, "61 VICTORIA", ShiftType.DAY, 8, 20), at(0, "61 VICTORIA", ShiftType.SLEEP_IN, 22, 7));
+		assertTrue(RotaConstraintProvider.shortRestPair(s.get(0), s.get(1), ELEVEN_HOURS));
+		assertEquals(1, breaches(s, c));
+		assertTrue(RotaConstraintProvider.shortRestNextTo(List.of(s.get(0)), s.get(1), ELEVEN_HOURS));
+	}
+
+	@Test
+	void longDayThenASleepInAtTheSameHouseIsStillExemptEvenUnpaired() {
+		// e.g. the second seat of a 2:1 sleep-in, not linked to this long day
+		Employee c = carer();
+		ShiftAssignment ld = ShiftAssignmentFactory.create(new Shift(MON, tpl("61 VICTORIA", ShiftType.LONG_DAY, 7, 22), 1));
+		ShiftAssignment si = ShiftAssignmentFactory.create(new Shift(MON, tpl("61 VICTORIA", ShiftType.SLEEP_IN, 22, 7), 1));
+		ld.setEmployee(c);
+		si.setEmployee(c);
+		assertFalse(RotaConstraintProvider.shortRestPair(ld, si, ELEVEN_HOURS));
+	}
+
+	@Test
+	void dayThenSleepInThenLongDayAtOneHouseBreaksOnlyOnce() {
+		// Ifeanyichukwu Iwuji at 61 Victoria: day 08-20, sleep-in 22-07, long day 07:00 next day.
+		Employee c = carer();
+		List<ShiftAssignment> s = shifts(c, at(0, "61 VICTORIA", ShiftType.DAY, 8, 20), at(0, "61 VICTORIA", ShiftType.SLEEP_IN, 22, 7),
+				at(1, "61 VICTORIA", ShiftType.LONG_DAY, 7, 22));
+		assertEquals(1, breaches(s, c)); // the day-to-sleep-in gap; sleep-in then same-house long day stays exempt
 	}
 
 	@Test

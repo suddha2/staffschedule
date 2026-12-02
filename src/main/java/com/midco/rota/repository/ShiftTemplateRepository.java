@@ -97,6 +97,14 @@ public interface ShiftTemplateRepository extends JpaRepository<ShiftTemplate, In
 			@Param("shiftType") ShiftType shiftType,
 			@Param("region") String region);
 
+	/** Same, by shift type code, so data-driven types (e.g. SHIFT_LEAD) match too. */
+	@Query("SELECT s FROM ShiftTemplate s WHERE s.location = :location "
+			+ "AND s.shiftTypeCode = :shiftType AND s.region = :region")
+	List<ShiftTemplate> findByLocationAndShiftTypeCodeAndRegion(
+			@Param("location") String location,
+			@Param("shiftType") String shiftType,
+			@Param("region") String region);
+
 	/**
 	 * Find any ACTIVE template whose natural-key tuple
 	 * (region, location, day, type, startTime, endTime, breakMinutes)

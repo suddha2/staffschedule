@@ -159,7 +159,8 @@ public class RotaConstraintProvider implements ConstraintProvider {
 				rewardConsecutiveDaysAtLocation(factory),
 
 				// Continuity of person (seed from prior period) + intra-period weekly consistency
-				continuityKeepSeededCarer(factory), weeklyPatternConsistency(factory), };
+				continuityKeepSeededCarer(factory), weeklyPatternConsistency(factory),
+				rotatedShiftKeptBySameCarer(factory), };
 	}
 
 	private Constraint penalizeOverloading(ConstraintFactory factory) {
@@ -298,6 +299,20 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * forward unless a change scores better. This is the person-level continuity
 	 * that house-level affinity cannot express. Pure O(1) filter.
 	 */
+	/**
+	 * SOFT (V047 variation): a shift picked to change hands this period
+	 * ({@code rotatedFromEmployeeId}, solver_tuning rotateCarryOverPct) went back to the carer
+	 * who had it last period. Weight in constraint_setting; below the unassigned penalty, so a
+	 * shift nobody else can take still goes to them rather than staying open.
+	 */
+	private Constraint rotatedShiftKeptBySameCarer(ConstraintFactory factory) {
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> sa.getEmployee() != null && sa.getRotatedFromEmployeeId() != null
+						&& sa.getRotatedFromEmployeeId().equals(sa.getEmployee().getId()))
+				.penalizeConfigurable()
+				.asConstraint("Rotated shift kept by the same carer");
+	}
+
 	private Constraint continuityKeepSeededCarer(ConstraintFactory factory) {
 		return factory.forEach(ShiftAssignment.class)
 				.filter(sa -> sa.getEmployee() != null
@@ -437,10 +452,17 @@ public class RotaConstraintProvider implements ConstraintProvider {
 		return null;
 	}
 
+	/**
+	 * A carer's hours in one week (Mon-Sun, by shift start date) may not go over their max hours.
+	 * Every shift counts, sleep-ins included (V046: Clinton Mariga was on 65.5 worked hours plus
+	 * four sleep-ins, 113.5 in all, against a max of 72). Penalty per minute over.
+	 * Weight and HARD/SOFT in constraint_setting; when HARD, pins and carry-overs that would go
+	 * over are left out before the solve ({@link #overWeeklyMax}).
+	 */
 	private Constraint maxWeeklyHoursConstraint(ConstraintFactory factory) {
 		return factory.forEachIncludingNullVars(ShiftAssignment.class).filter(sa -> sa.getEmployee() != null)
 				.filter(sa -> sa.getEmployee().getMaxHrs() != null) // no maximum set = nothing to exceed
-				.filter(RotaConstraintProvider::countsAsWork)
+				.filter(sa -> sa.getShift() != null && sa.getShift().getShiftStart() != null)
 				.groupBy(ShiftAssignment::getEmployee, sa -> YearWeek.from(sa.getShift().getShiftStart()),
 						ConstraintCollectors.sumLong(sa -> sa.getShift().getDurationInMins()))
 				.filter((employee, week, totalMinutes) -> totalMinutes > (employee.getMaxHrs().longValue() * 60))
@@ -710,8 +732,10 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * carer's NEXT shift, from actual times. A long day and its paired sleep-in are one block
 	 * that ends when the sleep-in ends, so a 07:00 sleep-in finish followed by an 08:00 day
 	 * elsewhere is 1 hour's rest. Exception: after a sleep-in, the next shift at the SAME
-	 * house needs no rest (live-in pattern: long day, sleep-in, long day). Only consecutive
-	 * shifts are compared, so the long-day-to-long-day gap of that pattern is never measured.
+	 * house needs no rest (live-in pattern: long day, sleep-in, long day), and a long day's own
+	 * sleep-in at the same house needs none. Any other shift then a sleep-in (e.g. a day to 20:00
+	 * and a 22:00 sleep-in) needs the full rest (V046). Only consecutive shifts are compared, so
+	 * the long-day-to-long-day gap of the live-in pattern is never measured.
 	 * Overlaps are left to the overlap rule. Weight and hard/soft in constraint_setting (V043).
 	 */
 	private Constraint minRestBetweenShifts(ConstraintFactory factory) {
@@ -784,10 +808,28 @@ public class RotaConstraintProvider implements ConstraintProvider {
 			return false;
 		}
 		boolean sameHouse = locationKey(first).equals(locationKey(next));
-		if (sameHouse && (endsWithSleepIn(first) || !countsAsWork(next))) {
-			return false; // sleep-in then the same house (or a sleep-in after a shift there): live-in pattern
+		if (sameHouse && endsWithSleepIn(first)) {
+			return false; // after a sleep-in, the next shift at the same house: live-in pattern
+		}
+		if (sameHouse && isOwnSleepIn(first, next)) {
+			return false; // a long day then its sleep-in at the same house
 		}
 		return true;
+	}
+
+	/**
+	 * {@code next} is the sleep-in that goes with {@code first}: a non-work shift whose type is
+	 * configured as {@code first}'s follower (LONG_DAY then SLEEP_IN, or any pair set up in
+	 * Manage Shift Types). A day shift then a sleep-in is not such a pair, so it needs the normal
+	 * rest (V046: 61 Victoria, day to 20:00 then a sleep-in from 22:00).
+	 */
+	private static boolean isOwnSleepIn(ShiftAssignment first, ShiftAssignment next) {
+		if (countsAsWork(next)) {
+			return false;
+		}
+		String firstCode = first.getShift().getShiftTemplate().getShiftTypeCode();
+		String nextCode = next.getShift().getShiftTemplate().getShiftTypeCode();
+		return ShiftTypeMeta.isFollower(nextCode) && firstCode != null && firstCode.equals(ShiftTypeMeta.pairsWith(nextCode));
 	}
 
 	/**
@@ -1122,6 +1164,38 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	public static boolean isLeadShift(com.midco.rota.model.ShiftTemplate t) {
 		List<String> required = t.getRequiredSkills();
 		return required != null && required.stream().anyMatch(s -> s != null && s.trim().equalsIgnoreCase("SHIFT_LEAD"));
+	}
+
+	/**
+	 * Pre-solve check (pins, carry-overs, lead locks): would giving {@code emp} the shifts in
+	 * {@code adding} (a shift and its sleep-in) on top of {@code held} take any of those weeks
+	 * over their max hours? Counted the way "Max weekly hours exceeded" counts: every shift,
+	 * sleep-ins included, Mon-Sun by start date. False when the carer has no max set.
+	 */
+	public static boolean overWeeklyMax(Employee emp, java.util.Collection<ShiftAssignment> held,
+			java.util.Collection<ShiftAssignment> adding) {
+		if (emp == null || emp.getMaxHrs() == null || adding.isEmpty()) {
+			return false;
+		}
+		long capMins = emp.getMaxHrs().longValue() * 60;
+		Map<YearWeek, Long> minsByWeek = new java.util.HashMap<>();
+		for (ShiftAssignment sa : adding) {
+			if (sa.getShift() != null && sa.getShift().getShiftStart() != null) {
+				minsByWeek.merge(YearWeek.from(sa.getShift().getShiftStart()), sa.getShift().getDurationInMins(), Long::sum);
+			}
+		}
+		java.util.Set<ShiftAssignment> addingSet = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		addingSet.addAll(adding);
+		for (ShiftAssignment sa : held) {
+			if (addingSet.contains(sa) || sa.getShift() == null || sa.getShift().getShiftStart() == null) {
+				continue;
+			}
+			YearWeek wk = YearWeek.from(sa.getShift().getShiftStart());
+			if (minsByWeek.containsKey(wk)) {
+				minsByWeek.merge(wk, sa.getShift().getDurationInMins(), Long::sum);
+			}
+		}
+		return minsByWeek.values().stream().anyMatch(m -> m > capMins);
 	}
 
 	/** 6:1 applies to every carer, permanent and zero-hours alike (V039, 2026-11-02). */

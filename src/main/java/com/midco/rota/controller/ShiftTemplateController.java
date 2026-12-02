@@ -513,33 +513,39 @@ public class ShiftTemplateController {
 					"error", "updates block is required"));
 		}
 
-		List<ShiftTemplate> templates = shiftTemplateRepository.findByLocationAndShiftTypeAndRegion(
-				request.getLocation(), request.getShiftType(), request.getRegion());
+		// Only ACTIVE rows participate (inactive templates are operationally dead and a bulk
+		// update must not revive them), narrowed to one part of a split shift when its times
+		// are given, so each day appears once.
+		List<ShiftTemplate> templates = com.midco.rota.service.TemplateBulkEdit.cohort(
+				shiftTemplateRepository.findByLocationAndShiftTypeCodeAndRegion(
+						request.getLocation(), request.getShiftType(), request.getRegion()),
+				request.getStartTime(), request.getEndTime());
 
-		// Only ACTIVE rows participate — inactive templates are operationally
-		// dead and we don't want a bulk-update to silently revive them.
-		templates = templates.stream().filter(ShiftTemplate::isActive).collect(Collectors.toList());
+		// Checked before anything changes: a time change across both parts of a split shift
+		// would give them the same times; an unknown shift type can't be saved.
+		List<String> refusals = com.midco.rota.service.TemplateBulkEdit.problems(templates, u);
+		if (!refusals.isEmpty()) {
+			return refused(refusals);
+		}
 
-		// Apply each field only when the request supplied a non-null value. The
-		// old implementation called the setter unconditionally with whatever
-		// Jackson had bound — which, because the FE nested everything under
-		// `updates`, meant every field was null/default and the entire cohort
-		// was silently deactivated and time-cleared. Null-guarding makes the
-		// semantics explicit and protects partial-payload callers.
-		templates.forEach(template -> {
-			if (u.getStartTime() != null)      template.setStartTime(u.getStartTime());
-			if (u.getEndTime() != null)        template.setEndTime(u.getEndTime());
-			if (u.getBreakMinutes() != null)   template.setBreakMinutes(u.getBreakMinutes());
-			if (u.getRequiredGender() != null) template.setRequiredGender(u.getRequiredGender());
-			if (u.getRequiredSkills() != null) template.setRequiredSkills(u.getRequiredSkills());
-			if (u.getEmpCount() != null)       template.setEmpCount(u.getEmpCount());
-			if (u.getPriority() != null)       template.setPriority(u.getPriority());
-			if (u.getActive() != null)         template.setActive(u.getActive());
-		});
+		// Apply each field only when the request supplied a non-null value (a null-everything
+		// body once deactivated and time-cleared a whole cohort). House and type can change.
+		com.midco.rota.service.TemplateBulkEdit.apply(templates, u);
 
 		List<String> problems = rules.problems(templates);
 		if (!problems.isEmpty()) {
 			return refusedRollback(problems);
+		}
+		// A new house, type or time must not land on top of an existing active template.
+		for (ShiftTemplate t : templates) {
+			List<ShiftTemplate> clashes = shiftTemplateRepository.findActiveDuplicates(t.getRegion(), t.getLocation(),
+					t.getDayOfWeek() != null ? t.getDayOfWeek().name() : null, t.getShiftTypeCode(),
+					t.getStartTime(), t.getEndTime(), t.getBreakMinutes(), t.getId());
+			if (!clashes.isEmpty()) {
+				return refusedRollback(List.of("An active " + t.getShiftTypeCode() + " template at " + t.getLocation()
+						+ " on " + t.getDayOfWeek() + " already has these times and break (template "
+						+ clashes.get(0).getId() + "). Edit or switch off that one first."));
+			}
 		}
 		shiftTemplateRepository.saveAll(templates);
 
@@ -548,12 +554,19 @@ public class ShiftTemplateController {
 				"message", templates.size() + " templates updated"));
 	}
 
+	/**
+	 * The bulk-edit cohort: active templates of this house and type, one part of a split shift
+	 * when {@code startTime}/{@code endTime} are given (so each day shows once).
+	 */
 	@GetMapping("/match")
 	public ResponseEntity<List<ShiftTemplateDTO>> getMatchingTemplates(@RequestParam String location,
-			@RequestParam String shiftType, @RequestParam String region) {
+			@RequestParam String shiftType, @RequestParam String region,
+			@RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME) java.time.LocalTime startTime,
+			@RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME) java.time.LocalTime endTime) {
 
-		List<ShiftTemplate> templates = shiftTemplateRepository.findByLocationAndShiftTypeAndRegion(location,
-				ShiftType.valueOf(shiftType), region);
+		List<ShiftTemplate> templates = com.midco.rota.service.TemplateBulkEdit.cohort(
+				shiftTemplateRepository.findByLocationAndShiftTypeCodeAndRegion(location, shiftType, region),
+				startTime, endTime);
 
 		// Convert to DTOs
 		List<ShiftTemplateDTO> dtos = templates.stream().map(this::convertToDTO)

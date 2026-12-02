@@ -316,6 +316,9 @@ public class SolverConfigService {
 		map.put("houseHistoryFullSharePct", new TuningAccessor(SolverTuning::getHouseHistoryFullSharePct,
 				SolverTuning::setHouseHistoryFullSharePct,
 				"Share of a carer's People Planner shifts at a house that makes it fully one of their own houses"));
+		map.put("rotateCarryOverPct", new TuningAccessor(SolverTuning::getRotateCarryOverPct,
+				SolverTuning::setRotateCarryOverPct,
+				"Variation: % of carried-over shifts of non-permanent carers that change hands each period; 0 = off"));
 		return map;
 	}
 

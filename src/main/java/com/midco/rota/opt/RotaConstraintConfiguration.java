@@ -210,6 +210,11 @@ public class RotaConstraintConfiguration {
 	@ConstraintWeight("Max hours per week")
 	private HardSoftLongScore maxHoursPerWeek = HardSoftLongScore.ofSoft(10_000);
 
+	/** Variation (V047): a shift picked to change hands went back to last period's carer.
+	 *  ZERO placeholder; weight and severity in constraint_setting. */
+	@ConstraintWeight("Rotated shift kept by the same carer")
+	private HardSoftLongScore rotatedShiftKeptBySameCarer = HardSoftLongScore.ZERO;
+
 	@ConstraintWeight("Max weekly hours exceeded")
 	private HardSoftLongScore maxWeeklyHoursExceeded = HardSoftLongScore.ofSoft(20_000);
 
@@ -400,6 +405,8 @@ public class RotaConstraintConfiguration {
 	public void setAssignedShift(HardSoftLongScore v) { this.assignedShift = v; }
 	public HardSoftLongScore getMaxHoursPerWeek() { return maxHoursPerWeek; }
 	public void setMaxHoursPerWeek(HardSoftLongScore v) { this.maxHoursPerWeek = v; }
+	public HardSoftLongScore getRotatedShiftKeptBySameCarer() { return rotatedShiftKeptBySameCarer; }
+	public void setRotatedShiftKeptBySameCarer(HardSoftLongScore v) { this.rotatedShiftKeptBySameCarer = v; }
 	public HardSoftLongScore getMaxWeeklyHoursExceeded() { return maxWeeklyHoursExceeded; }
 	public void setMaxWeeklyHoursExceeded(HardSoftLongScore v) { this.maxWeeklyHoursExceeded = v; }
 	public HardSoftLongScore getMinWeeklyHoursNotMet() { return minWeeklyHoursNotMet; }

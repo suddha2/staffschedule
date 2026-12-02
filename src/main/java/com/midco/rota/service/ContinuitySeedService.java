@@ -13,7 +13,9 @@ import org.springframework.stereotype.Service;
 import com.midco.rota.model.Employee;
 import com.midco.rota.model.FollowerShiftAssignment;
 import com.midco.rota.model.ShiftAssignment;
+import com.midco.rota.model.WorkShiftAssignment;
 import com.midco.rota.repository.ShiftAssignmentRepository;
+import com.midco.rota.util.ContractType;
 
 /**
  * Continuity seeding — the person-level "carry the previous period forward" step.
@@ -184,5 +186,65 @@ public class ContinuitySeedService {
 
 	private static String key(Integer templateId, LocalDate date) {
 		return templateId + "|" + date;
+	}
+
+	/**
+	 * Variation (V047): pick about {@code pct}% of the carried-over shifts to change hands this
+	 * period. Core staff keep theirs: a shift carried over to a PERMANENT carer is never picked,
+	 * nor a pinned shift, a lead shift (those are pinned to leads), or a sleep-in (it follows its
+	 * long day). A picked shift loses its seed (so it is not locked or pulled back by the
+	 * continuity rule) and records who had it, so "Rotated shift kept by the same carer" pushes it
+	 * to someone else. The pick is a fixed function of template, date and seat, so the same
+	 * period picks the same shifts every run, and each period picks a different set.
+	 *
+	 * @return number of shifts released for rotation
+	 */
+	public static int releaseForRotation(List<ShiftAssignment> assignments, int pct) {
+		if (pct <= 0) {
+			return 0;
+		}
+		int share = Math.min(pct, 100);
+		Map<String, Integer> seatsSeen = new HashMap<>();
+		int released = 0;
+		for (ShiftAssignment sa : assignments) {
+			Employee carer = sa.getEmployee();
+			if (!(sa instanceof WorkShiftAssignment) || sa.isPinned() || carer == null
+					|| sa.getSeededEmployeeId() == null || !sa.getSeededEmployeeId().equals(carer.getId())
+					|| sa.getShift() == null || sa.getShift().getShiftTemplate() == null
+					|| sa.getShift().getShiftStart() == null || sa.getShift().getShiftTemplate().getId() == null) {
+				continue;
+			}
+			Integer templateId = sa.getShift().getShiftTemplate().getId();
+			LocalDate date = sa.getShift().getShiftStart();
+			int seat = seatsSeen.merge(key(templateId, date), 1, Integer::sum);
+			if (carer.getContractType() == ContractType.PERMANENT || requiresLead(sa)) {
+				continue; // core staff and lead shifts stay
+			}
+			if (rotationBucket(templateId, date, seat) >= share) {
+				continue;
+			}
+			sa.setRotatedFromEmployeeId(carer.getId());
+			sa.setSeededEmployeeId(null);
+			sa.setSeedLocked(false);
+			sa.setEmployee(null);
+			released++;
+		}
+		return released;
+	}
+
+	/** 0-99, spread evenly and fixed for a (template, date, seat). */
+	static int rotationBucket(int templateId, LocalDate date, int seat) {
+		long h = templateId * 1_000_003L + date.toEpochDay() * 7_919L + seat;
+		h ^= h >>> 33;
+		h *= 0xff51afd7ed558ccdL;
+		h ^= h >>> 33;
+		h *= 0xc4ceb9fe1a85ec53L;
+		h ^= h >>> 33;
+		return (int) Math.floorMod(h, 100L);
+	}
+
+	private static boolean requiresLead(ShiftAssignment sa) {
+		List<String> required = sa.getShift().getShiftTemplate().getRequiredSkills();
+		return required != null && required.stream().anyMatch(r -> r != null && r.trim().equalsIgnoreCase("SHIFT_LEAD"));
 	}
 }
