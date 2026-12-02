@@ -202,9 +202,15 @@ public class SolverTrigger {
 
 		// Continuity: seed each slot from who held it last published period, so the
 		// solver carries the roster forward. Runs after the availability map so a
-		// seed carer on leave is skipped, and after pinning so hard pins win.
-		int seeded = continuitySeedService.seedFromPriorPeriod(shiftAssignments, employees,
-				deferredSolveRequest.getRegion(), window.start(), window.end());
+		// seed carer on leave is skipped, and after pinning so hard pins win. FRESH skips it:
+		// no carry-over, so the rota is built from scratch around the standing pins.
+		int seeded = 0;
+		if (profile.carriesOver()) {
+			seeded = continuitySeedService.seedFromPriorPeriod(shiftAssignments, employees,
+					deferredSolveRequest.getRegion(), window.start(), window.end());
+		} else {
+			logger.info("Solve profile {}: no carry-over from the last period", profile);
+		}
 
 		// Variation (V047): a share of non-permanent carers' carry-overs changes hands each period.
 		// Before the CONTINUITY lock, so the picked shifts are neither locked nor pulled back.

@@ -201,7 +201,7 @@ public class RotaController {
 			request.setCreatedBy(authentication.getName());
 			request.setCompleted(false);
 			request.setCompletedAt(null);
-			// Solve objective: SPREAD (even hours) or CONTINUITY (stable/matching); default SPREAD.
+			// Solve objective: SPREAD (even hours), CONTINUITY (stable/matching) or FRESH (no carry-over); default SPREAD.
 			request.setProfile(com.midco.rota.opt.SolveProfile
 					.fromString((String) payload.get("profile")).name());
 
@@ -246,7 +246,7 @@ public class RotaController {
 			request.setEndDate(LocalDate.parse(endDate));
 			request.setRegion(region);
 			request.setCreatedBy(authentication.getName());
-			// Solve objective: SPREAD (even hours) or CONTINUITY (stable/matching); default SPREAD.
+			// Solve objective: SPREAD (even hours), CONTINUITY (stable/matching) or FRESH (no carry-over); default SPREAD.
 			request.setProfile(com.midco.rota.opt.SolveProfile
 					.fromString((String) payload.get("profile")).name());
 

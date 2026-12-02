@@ -15,6 +15,8 @@ import java.util.Map;
  *   <li>{@link #CONTINUITY} — keep carers in their prior-period slots and stable
  *       weekly patterns; concentrates work on fewer carers (some may fall below
  *       their minimum hours).</li>
+ *   <li>{@link #FRESH} — SPREAD with no carry-over: nobody starts in last period's
+ *       slots, so the rota is built from scratch (standing pins still apply).</li>
  * </ul>
  */
 public enum SolveProfile {
@@ -26,6 +28,9 @@ public enum SolveProfile {
             "Max hours per shift type per day", 50_000L,
             "Continuity - keep carer in seeded slot", 300_000L,
             "Weekly pattern consistency", 50_000L)),
+
+    /** Spread's weights, but last period's carers are not carried over (see {@link #carriesOver()}). */
+    FRESH(SPREAD.weightOverrides),
 
     CONTINUITY(Map.of(
             "Penalize overloading individual employees", 1L,
@@ -39,6 +44,14 @@ public enum SolveProfile {
 
     SolveProfile(Map<String, Long> weightOverrides) {
         this.weightOverrides = weightOverrides;
+    }
+
+    /**
+     * Whether the solve starts from last published period's carers (the carry-over seed).
+     * Only FRESH skips it; SPREAD uses the seed as a warm start, CONTINUITY also locks it.
+     */
+    public boolean carriesOver() {
+        return this != FRESH;
     }
 
     /** Constraint-name → soft weight overrides this profile applies. */

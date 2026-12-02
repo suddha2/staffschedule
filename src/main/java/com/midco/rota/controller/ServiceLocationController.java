@@ -100,6 +100,9 @@ public class ServiceLocationController {
 	public ResponseEntity<?> update(@PathVariable long id, @RequestBody ServiceLocationRequest body) {
 		try {
 			return ResponseEntity.ok(service.update(id, body));
+		} catch (ServiceLocationService.StillOnTheRota e) {
+			// the screen offers Close the house for this name
+			return ResponseEntity.badRequest().body(Map.of("error", e.getMessage(), "closeInstead", e.getLocation()));
 		} catch (IllegalArgumentException e) {
 			return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
 		}

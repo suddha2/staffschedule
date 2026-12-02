@@ -21,6 +21,7 @@ import com.midco.rota.model.Region;
 import com.midco.rota.model.ServiceLocation;
 import com.midco.rota.repository.RegionRepository;
 import com.midco.rota.repository.ServiceLocationRepository;
+import com.midco.rota.repository.ShiftTemplateRepository;
 import com.midco.rota.service.ServiceLocationService;
 
 /** Manage Services: the limits on linking flats to a service and on adding services. */
@@ -28,7 +29,8 @@ class ServiceLocationServiceTest {
 
 	private final ServiceLocationRepository repo = mock(ServiceLocationRepository.class);
 	private final RegionRepository regions = mock(RegionRepository.class);
-	private final ServiceLocationService svc = new ServiceLocationService(repo, regions);
+	private final ShiftTemplateRepository templates = mock(ShiftTemplateRepository.class);
+	private final ServiceLocationService svc = new ServiceLocationService(repo, regions, templates);
 	private final List<ServiceLocation> barnet = new ArrayList<>();
 	private ServiceLocation alexandra, flatA, victoria, kentHouse;
 
@@ -109,6 +111,27 @@ class ServiceLocationServiceTest {
 		assertRefused("flats first", () -> svc.update(1, edit(alexandra, null, false)));
 		flatA.setActive(false);
 		assertEquals(false, svc.update(1, edit(alexandra, null, false)).isActive());
+	}
+
+	/** Inactive only hides a house from dropdowns, so a house still on the rota must be closed instead. */
+	@Test
+	void aHouseWithActiveShiftTemplatesCannotBeMadeInactive() {
+		when(templates.countActiveAt("BARNET", "61 VICTORIA")).thenReturn(26L);
+		ServiceLocationService.StillOnTheRota e = assertThrows(ServiceLocationService.StillOnTheRota.class,
+				() -> svc.update(3, edit(victoria, null, false)));
+		assertEquals("61 VICTORIA", e.getLocation());
+		assertTrue(e.getMessage().contains("Close the house"), e.getMessage());
+		assertEquals(true, victoria.isActive(), "Refused, so nothing changes");
+
+		when(templates.countActiveAt("BARNET", "61 VICTORIA")).thenReturn(0L);
+		assertEquals(false, svc.update(3, edit(victoria, null, false)).isActive(), "Closed house: fine to hide");
+	}
+
+	@Test
+	void editingAnAlreadyInactiveHouseIsNotRefused() {
+		victoria.setActive(false);
+		when(templates.countActiveAt("BARNET", "61 VICTORIA")).thenReturn(26L);
+		assertEquals(false, svc.update(3, edit(victoria, null, false)).isActive());
 	}
 
 	@Test

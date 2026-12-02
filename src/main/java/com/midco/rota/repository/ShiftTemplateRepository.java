@@ -79,6 +79,10 @@ public interface ShiftTemplateRepository extends JpaRepository<ShiftTemplate, In
 	 */
 	long countByLocation(String location);
 
+	/** Active templates at a house (rota name, ignoring stray spaces) in a region: what still gets rota'd. */
+	@Query("SELECT count(s) FROM ShiftTemplate s WHERE s.region = :region AND trim(s.location) = :location AND s.active = true")
+	long countActiveAt(@Param("region") String region, @Param("location") String location);
+
 	/**
 	 * Find templates ordered by priority
 	 */

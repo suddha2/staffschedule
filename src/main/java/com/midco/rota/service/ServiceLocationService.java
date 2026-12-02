@@ -10,23 +10,53 @@ import com.midco.rota.model.Region;
 import com.midco.rota.model.ServiceLocation;
 import com.midco.rota.repository.RegionRepository;
 import com.midco.rota.repository.ServiceLocationRepository;
+import com.midco.rota.repository.ShiftTemplateRepository;
 
 /**
  * Adds and edits services, and links a flat to the service above it. The link only groups them
  * in dropdowns (V040), so changing it can't alter a rota, a carer's services or the solver. A
  * rota name is different: shift templates and carers' services refer to it as text, so it is set
  * once and not changed here. Rule breaks throw IllegalArgumentException with a message for the
- * user.
+ * user. Making a service inactive only hides it from dropdowns, so it is refused while the house
+ * still has active shift templates: that is Close the house ({@link StillOnTheRota}).
  */
 @Service
 public class ServiceLocationService {
 
 	private final ServiceLocationRepository repo;
 	private final RegionRepository regionRepo;
+	private final ShiftTemplateRepository templateRepo;
 
-	public ServiceLocationService(ServiceLocationRepository repo, RegionRepository regionRepo) {
+	/**
+	 * Refusal to make a house inactive while it still has active shift templates. The screen
+	 * offers Close the house instead, which switches the templates off as well.
+	 */
+	public static class StillOnTheRota extends IllegalArgumentException {
+		private final String location;
+		private final long templates;
+
+		StillOnTheRota(String location, long templates) {
+			super(location + " still has " + templates + " active shift template" + (templates == 1 ? "" : "s")
+					+ ", so making it inactive would not take it off the rota. Use Close the house: it switches"
+					+ " the shift templates off and takes the house off carers' lists.");
+			this.location = location;
+			this.templates = templates;
+		}
+
+		public String getLocation() {
+			return location;
+		}
+
+		public long getTemplates() {
+			return templates;
+		}
+	}
+
+	public ServiceLocationService(ServiceLocationRepository repo, RegionRepository regionRepo,
+			ShiftTemplateRepository templateRepo) {
 		this.repo = repo;
 		this.regionRepo = regionRepo;
+		this.templateRepo = templateRepo;
 	}
 
 	public List<ServiceLocation> list(String region) {
@@ -75,6 +105,12 @@ public class ServiceLocationService {
 		}
 		if (Boolean.FALSE.equals(req.active()) && hasActiveFlats(s, rows)) {
 			throw new IllegalArgumentException("Deactivate or move its flats first");
+		}
+		if (Boolean.FALSE.equals(req.active()) && s.isActive() && !isBlank(s.getStaffrotaLocation())) {
+			long templates = templateRepo.countActiveAt(s.getStaffrotaRegion(), s.getStaffrotaLocation().trim());
+			if (templates > 0) {
+				throw new StillOnTheRota(s.getStaffrotaLocation().trim(), templates);
+			}
 		}
 		if (req.active() != null) {
 			s.setActive(req.active());
