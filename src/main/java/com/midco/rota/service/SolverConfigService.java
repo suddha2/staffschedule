@@ -319,6 +319,9 @@ public class SolverConfigService {
 		map.put("rotateCarryOverPct", new TuningAccessor(SolverTuning::getRotateCarryOverPct,
 				SolverTuning::setRotateCarryOverPct,
 				"Variation: % of carried-over shifts of non-permanent carers that change hands each period; 0 = off"));
+		map.put("daysOffAfterLiveIn", new TuningAccessor(SolverTuning::getDaysOffAfterLiveIn,
+				SolverTuning::setDaysOffAfterLiveIn,
+				"Days off straight after a full live-in week (7 days of long day + sleep-in at one house); 0 = rule off"));
 		return map;
 	}
 

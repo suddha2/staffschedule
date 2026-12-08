@@ -20,9 +20,17 @@ import com.midco.rota.repository.EmployeeRepository;
 public class PinValidationService {
 
 	private final EmployeeRepository employeeRepository;
+	/** Null in plain unit tests: then nothing before the rota is looked at. */
+	private final PriorShiftHistoryService priorShiftHistoryService;
 
 	public PinValidationService(EmployeeRepository employeeRepository) {
+		this(employeeRepository, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public PinValidationService(EmployeeRepository employeeRepository, PriorShiftHistoryService priorShiftHistoryService) {
 		this.employeeRepository = employeeRepository;
+		this.priorShiftHistoryService = priorShiftHistoryService;
 	}
 
 	/**
@@ -32,7 +40,8 @@ public class PinValidationService {
 	 * <ul>
 	 * <li>same-day shifts that overlap in time;</li>
 	 * <li>wrong gender for the shift / missing a required skill;</li>
-	 * <li>compliance 6:1 - a carer's 7th consecutive working day.</li>
+	 * <li>compliance 6:1 - a carer's 7th consecutive working day, and days worked too soon after a
+	 * live-in week, counting what the carer worked at the end of the previous rota.</li>
 	 * </ul>
 	 * Each conflict carries a reason and a shift id so the grid can highlight it.
 	 */
@@ -51,6 +60,14 @@ public class PinValidationService {
 			byEmployeeAndDate.computeIfAbsent(empId, k -> new java.util.TreeMap<>()).computeIfAbsent(date, k -> new ArrayList<>())
 					.add(sa);
 		});
+
+		// The days just before this rota (its first date), so a run carried over from the previous
+		// rota counts. Unit tests without the history service see the rota alone.
+		LocalDate rotaStart = assignments.stream().filter(sa -> sa.getShift() != null && sa.getShift().getShiftStart() != null)
+				.map(sa -> sa.getShift().getShiftStart()).min(LocalDate::compareTo).orElse(null);
+		if (priorShiftHistoryService != null && rotaStart != null) {
+			priorShiftHistoryService.attach(employees.values(), rotaStart);
+		}
 
 		byEmployeeAndDate.forEach((empId, dateMap) -> {
 			Employee emp = employees.get(empId);
@@ -80,17 +97,29 @@ public class PinValidationService {
 				}
 			});
 
-			// 3. Compliance 6:1: flag every 7th-or-later consecutive day
+			// 3. Compliance 6:1: flag every 7th-or-later consecutive day, except a full live-in week
+			// (7 days of long day + its sleep-in at one house), and any day worked in the days off
+			// that follow a live-in week (V049).
 			if (RotaConstraintProvider.sixOneApplies(emp)) {
-				int streak = 0;
-				LocalDate prev = null;
-				for (Map.Entry<LocalDate, List<ShiftAssignment>> day : dateMap.entrySet()) {
-					streak = (prev != null && prev.plusDays(1).equals(day.getKey())) ? streak + 1 : 1;
-					if (streak >= 7) {
-						conflicts.add(conflict(empId, empName, day.getKey(), day.getValue(),
-								"Day " + streak + " in a row - carers need 1 day off in 7 (6:1)"));
+				List<ShiftAssignment> all = dateMap.values().stream().flatMap(List::stream).toList();
+				for (RotaConstraintProvider.WorkRun run : RotaConstraintProvider.workRuns(RotaConstraintProvider.withPrior(emp, all))) {
+					if (run.liveInWeek()) {
+						continue;
 					}
-					prev = day.getKey();
+					String fromLastRota = dateMap.containsKey(run.first()) ? "" : " (counting the end of the previous rota)";
+					for (LocalDate d = run.first().plusDays(6); !d.isAfter(run.last()); d = d.plusDays(1)) {
+						if (!dateMap.containsKey(d)) {
+							continue; // a day of the previous rota: can't be changed here
+						}
+						long streak = java.time.temporal.ChronoUnit.DAYS.between(run.first(), d) + 1;
+						conflicts.add(conflict(empId, empName, d, dateMap.get(d),
+								"Day " + streak + " in a row - carers need 1 day off in 7 (6:1)" + fromLastRota));
+					}
+				}
+				int daysOff = com.midco.rota.opt.SolverTuning.current().getDaysOffAfterLiveIn();
+				for (LocalDate d : RotaConstraintProvider.liveInRestBreachDays(emp, all, daysOff)) {
+					conflicts.add(conflict(empId, empName, d, dateMap.get(d),
+							"Worked within " + daysOff + " days after a live-in week - the carer needs those days off"));
 				}
 			}
 		});

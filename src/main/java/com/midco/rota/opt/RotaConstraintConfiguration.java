@@ -245,6 +245,10 @@ public class RotaConstraintConfiguration {
 	@ConstraintWeight("Max 6 consecutive working days")
 	private HardSoftLongScore maxConsecutiveWorkingDays = HardSoftLongScore.ZERO;
 
+	/** Days off after a full live-in week (V049). Weight/severity in constraint_setting; ZERO only registers the rule. */
+	@ConstraintWeight("Days off after a live-in week")
+	private HardSoftLongScore daysOffAfterLiveInWeek = HardSoftLongScore.ZERO;
+
 	/** Regulars first (V033). Weight in constraint_setting; ZERO only registers the rule. */
 	@ConstraintWeight("Carer new to this house")
 	private HardSoftLongScore carerNewToHouse = HardSoftLongScore.ZERO;
@@ -354,6 +358,8 @@ public class RotaConstraintConfiguration {
 
 	public HardSoftLongScore getMinRestBetweenShifts() { return minRestBetweenShifts; }
 	public void setMinRestBetweenShifts(HardSoftLongScore v) { this.minRestBetweenShifts = v; }
+	public HardSoftLongScore getWakingNightThenNextDayShift() { return wakingNightThenNextDayShift; }
+	public void setWakingNightThenNextDayShift(HardSoftLongScore v) { this.wakingNightThenNextDayShift = v; }
 
 	public HardSoftLongScore getLastResortAssignment() { return lastResortAssignment; }
 	public void setLastResortAssignment(HardSoftLongScore v) { this.lastResortAssignment = v; }
@@ -418,6 +424,9 @@ public class RotaConstraintConfiguration {
 	public HardSoftLongScore getPermanentAboveUsualHours() { return permanentAboveUsualHours; }
 	public HardSoftLongScore getZeroHoursFairShare() { return zeroHoursFairShare; }
 	public HardSoftLongScore getMaxConsecutiveWorkingDays() { return maxConsecutiveWorkingDays; }
+	public void setMaxConsecutiveWorkingDays(HardSoftLongScore v) { this.maxConsecutiveWorkingDays = v; }
+	public HardSoftLongScore getDaysOffAfterLiveInWeek() { return daysOffAfterLiveInWeek; }
+	public void setDaysOffAfterLiveInWeek(HardSoftLongScore v) { this.daysOffAfterLiveInWeek = v; }
 	public HardSoftLongScore getCarerNewToHouse() { return carerNewToHouse; }
 	public void setCarerNewToHouse(HardSoftLongScore v) { this.carerNewToHouse = v; }
 	public HardSoftLongScore getCarerNeverWorkedAtHouse() { return carerNeverWorkedAtHouse; }

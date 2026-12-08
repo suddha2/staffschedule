@@ -53,7 +53,7 @@ class RotaConstraintConfigurationTest {
 		}
 		assertEquals(names.size(), names.stream().distinct().count(),
 				"Two @ConstraintWeight fields name the same constraint");
-		assertEquals(60, names.size(), // 60th: "Rotated shift kept by the same carer" (V047)
+		assertEquals(61, names.size(), // 61st: "Days off after a live-in week" (V049)
 				"Every constraint in defineConstraints needs a weight, including the inactive ones");
 	}
 

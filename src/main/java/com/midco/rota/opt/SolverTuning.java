@@ -75,6 +75,12 @@ public final class SolverTuning {
 	 */
 	private int rotateCarryOverPct = 0;
 
+	/**
+	 * Days off a carer must have straight after a full live-in week (7 days of long day + its
+	 * sleep-in at one house, the one run 6:1 allows); 0 = rule off. Set in solver_tuning (V049).
+	 */
+	private int daysOffAfterLiveIn = 2;
+
 	/** The tuning currently in force. Never null. */
 	public static SolverTuning current() {
 		return current;
@@ -194,5 +200,13 @@ public final class SolverTuning {
 
 	public void setRotateCarryOverPct(int rotateCarryOverPct) {
 		this.rotateCarryOverPct = rotateCarryOverPct;
+	}
+
+	public int getDaysOffAfterLiveIn() {
+		return daysOffAfterLiveIn;
+	}
+
+	public void setDaysOffAfterLiveIn(int daysOffAfterLiveIn) {
+		this.daysOffAfterLiveIn = daysOffAfterLiveIn;
 	}
 }

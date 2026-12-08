@@ -195,6 +195,26 @@ public class Employee {
 	@JsonIgnore
 	private boolean supervisor;
 
+	/**
+	 * Per solve or save check (never persisted): what this carer worked in the days just before
+	 * the window, from the last current rotas of every region (PriorShiftHistoryService), as
+	 * read-only assignments with this carer on them and sleep-ins linked to their long days.
+	 * Never part of the rota. Read by the rules that look across days (6:1, days off after a
+	 * live-in week, minimum rest, shift after a waking night), so they hold across the period
+	 * boundary. Empty = no history known.
+	 */
+	@Transient
+	@JsonIgnore
+	private List<ShiftAssignment> priorShifts = List.of();
+
+	public List<ShiftAssignment> getPriorShifts() {
+		return priorShifts;
+	}
+
+	public void setPriorShifts(List<ShiftAssignment> priorShifts) {
+		this.priorShifts = priorShifts == null ? List.of() : List.copyOf(priorShifts);
+	}
+
 	public boolean isSupervisor() {
 		return supervisor;
 	}

@@ -45,6 +45,9 @@ public class SolverTrigger {
 
 	private static final Logger logger = LoggerFactory.getLogger(SolverTrigger.class);
 
+	/** Added to a skipped-pin reason when only the carer's last rota (history) makes it break. */
+	private static final String LAST_ROTA = ", counting the end of the previous rota";
+
 	private final SolverService solverService;
 	private final DeferredSolveRequestRepository deferredSolveRequestRepository;
 	private final EmployeeRepository employeeRepository;
@@ -54,13 +57,15 @@ public class SolverTrigger {
 	private final SolverConfigService solverConfigService;
 	private final EmployeeAvailabilityRepository employeeAvailabilityRepository;
 	private final ContinuitySeedService continuitySeedService;
+	private final com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService;
 
 	public SolverTrigger(SolverService solverService, DeferredSolveRequestRepository deferredSolveRequestRepository,
 			EmployeeRepository employeeRepository, ShiftTemplateRepository shiftTemplateRepository,
 			PeriodService periodService, PinnedTemplateAssignmentRepository pinnedTemplateAssignmentRepository,
 			SolverConfigService solverConfigService,
 			EmployeeAvailabilityRepository employeeAvailabilityRepository,
-			ContinuitySeedService continuitySeedService) {
+			ContinuitySeedService continuitySeedService,
+			com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService) {
 		this.solverService = solverService;
 		this.deferredSolveRequestRepository = deferredSolveRequestRepository;
 		this.employeeRepository = employeeRepository;
@@ -70,6 +75,7 @@ public class SolverTrigger {
 		this.solverConfigService = solverConfigService;
 		this.employeeAvailabilityRepository = employeeAvailabilityRepository;
 		this.continuitySeedService = continuitySeedService;
+		this.priorShiftHistoryService = priorShiftHistoryService;
 	}
 
 	// Serialises solve scheduling. Without it, two near-simultaneous enqueues
@@ -176,6 +182,9 @@ public class SolverTrigger {
 		// solutions, never an input to the solve. Where a carer works comes from their
 		// services (preferred_service), which new staff get from day one.
 		applyAvailability(employees, window);
+		// What each carer worked just before the window (last rotas, every region), so 6:1, days off
+		// after a live-in week, minimum rest and the waking-night rule hold across the period start.
+		priorShiftHistoryService.attach(employees, window.start());
 		// Link LONG_DAY → SLEEP_IN so the shadow-variable listener mirrors employees. Pairing is
 		// structural (house, date, type), so it's done first: pin checks look at the sleep-in too.
 		ShiftAssignmentFactory.linkFollowerPairs(shiftAssignments);
@@ -193,9 +202,10 @@ public class SolverTrigger {
 		int locationCap = locationCap(configuration);
 		long restMins = hardMinRestMinutes(configuration);
 		boolean weeklyCap = hardWeeklyCap(configuration);
+		int liveInDaysOff = hardLiveInDaysOff(configuration);
 
 		List<com.midco.rota.model.SkippedPin> skippedPins = applyTemplateBasedPinning(shiftAssignments, employees,
-				locationCap, restMins, weeklyCap);
+				locationCap, restMins, weeklyCap, liveInDaysOff);
 		Rota problem = new Rota(employees, shiftAssignments);
 		problem.setSkippedPins(skippedPins); // saved with the solved rota for planners to review
 		problem.setConstraintConfiguration(configuration);
@@ -293,7 +303,13 @@ public class SolverTrigger {
 		// Don't hand the solver a warm start that already breaks the supervisor rule:
 		// continuity seeding puts leads back on last period's care slots.
 		releaseSupervisorsFromCare(shiftAssignments);
-		releaseSeedsClashingWithFixed(shiftAssignments, locationCap, restMins, weeklyCap);
+		releaseSeedsClashingWithFixed(shiftAssignments, locationCap, restMins, weeklyCap, liveInDaysOff);
+		// Pins and carry-overs go in one day at a time, so a live-in week only counts as one at its
+		// 7th day (its sleep-ins then drop out of the weekly hours). Whatever is still over the
+		// carer's max now that everything fixed is in is released, latest first (V049).
+		if (weeklyCap) {
+			releaseOverWeeklyMax(shiftAssignments, skippedPins);
+		}
 
 		// Seed each follower from a leader that already carries an employee before the solve
 		// (a template pin, or a CONTINUITY seed-lock). FollowerEmployeeVariableListener only
@@ -424,10 +440,11 @@ public class SolverTrigger {
 				}
 				List<ShiftAssignment> leadFixed = byEmp.getOrDefault(lead.getId(), List.of()).stream()
 						.filter(o -> o != slot && (isHardPinned(o) || isLeadLock(o))).toList();
-				boolean clash = leadFixed.stream()
+				List<ShiftAssignment> leadNear = com.midco.rota.opt.RotaConstraintProvider.withPrior(lead, leadFixed); // + last rota
+				boolean clash = leadNear.stream()
 						.anyMatch(o -> com.midco.rota.opt.ShiftOverlap.overlaps(o, slot)
 								|| com.midco.rota.opt.RotaConstraintProvider.restClash(o, slot))
-						|| com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(leadFixed, slot, restMins);
+						|| com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(leadNear, slot, restMins);
 				if (clash) {
 					continue;
 				}
@@ -504,7 +521,7 @@ public class SolverTrigger {
 	 * then keep seeds in start order unless they — or their follower — overlap something kept.
 	 */
 	private void releaseSeedsClashingWithFixed(List<ShiftAssignment> assignments, int locationCap, long restMins,
-			boolean weeklyCap) {
+			boolean weeklyCap, int daysOffAfterLiveIn) {
 		Map<Integer, List<ShiftAssignment>> byEmp = new HashMap<>();
 		for (ShiftAssignment sa : assignments) {
 			if (sa instanceof com.midco.rota.model.WorkShiftAssignment && sa.getEmployee() != null) {
@@ -518,6 +535,8 @@ public class SolverTrigger {
 		for (List<ShiftAssignment> list : byEmp.values()) {
 			List<ShiftAssignment> kept = new ArrayList<>();
 			List<ShiftAssignment> seeds = new ArrayList<>();
+			// Live-in weeks this carer is pinned or carried over for (V049), for the hours check.
+			Set<LocalDate> plannedLiveIn = com.midco.rota.opt.RotaConstraintProvider.plannedLiveInWeekDates(list);
 			for (ShiftAssignment sa : list) {
 				// Only template pins and lead locks are fixed; a CONTINUITY seed-lock is still a
 				// seed and must give way, or a locked seed + a pin is an unfixable overlap.
@@ -534,30 +553,30 @@ public class SolverTrigger {
 				List<ShiftAssignment> candidate = new ArrayList<>();
 				candidate.add(seed);
 				addFollower(candidate, seed);
-				boolean clash = candidate.stream().anyMatch(c -> kept.stream()
+				// Kept shifts plus the carer's last shifts of the previous rota (history).
+				List<ShiftAssignment> near = com.midco.rota.opt.RotaConstraintProvider.withPrior(seed.getEmployee(), kept);
+				boolean clash = candidate.stream().anyMatch(c -> near.stream()
 						.anyMatch(k -> com.midco.rota.opt.ShiftOverlap.overlaps(k, c)
 								|| com.midco.rota.opt.RotaConstraintProvider.restClash(k, c)))
-						|| com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(kept, seed, restMins);
+						|| com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(near, seed, restMins);
 				// Compliance 6:1: a carried-over shift must not give the carer a 7th day in a row on
 				// top of their pins and earlier carry-overs. Under CONTINUITY it would be locked and
 				// unfixable; under SPREAD the solver would spend the solve undoing it.
+				// A full live-in week is allowed, followed by its days off (V049).
 				boolean sixOne = false;
 				if (!clash && seed.getShift() != null && seed.getShift().getShiftStart() != null
 						&& com.midco.rota.opt.RotaConstraintProvider.sixOneApplies(seed.getEmployee())) {
-					java.util.TreeSet<java.time.LocalDate> days = new java.util.TreeSet<>();
-					for (ShiftAssignment k : kept) {
-						if (k.getShift() != null && k.getShift().getShiftStart() != null) {
-							days.add(k.getShift().getShiftStart());
-						}
-					}
-					days.add(seed.getShift().getShiftStart());
-					sixOne = com.midco.rota.opt.RotaConstraintProvider.sevenDayRuns(days) > 0;
+					List<ShiftAssignment> proposed = new ArrayList<>(kept);
+					proposed.addAll(candidate);
+					sixOne = com.midco.rota.opt.RotaConstraintProvider.sixOneBreaches(seed.getEmployee(), proposed) > 0
+							|| com.midco.rota.opt.RotaConstraintProvider.liveInRestBreaches(seed.getEmployee(), proposed, daysOffAfterLiveIn) > 0;
 				}
 				// House cap: a carry-over must not take the carer to one house more than allowed.
 				boolean tooManyHouses = !clash && !sixOne && wouldExceedLocationCap(kept, seed, locationCap);
 				// Weekly max hours (sleep-ins count): a carry-over must not take the carer over.
 				boolean overHours = !clash && !sixOne && !tooManyHouses && weeklyCap
-						&& com.midco.rota.opt.RotaConstraintProvider.overWeeklyMax(seed.getEmployee(), kept, candidate);
+						&& com.midco.rota.opt.RotaConstraintProvider.overWeeklyMax(seed.getEmployee(), kept, candidate,
+								plannedLiveIn);
 				if (clash || sixOne || tooManyHouses || overHours) {
 					seed.setSeedLocked(false);
 					seed.setEmployee(null);
@@ -616,6 +635,73 @@ public class SolverTrigger {
 	private static boolean hardWeeklyCap(com.midco.rota.opt.RotaConstraintConfiguration configuration) {
 		org.optaplanner.core.api.score.buildin.hardsoftlong.HardSoftLongScore weight = configuration.getMaxWeeklyHoursExceeded();
 		return weight != null && weight.hardScore() != 0;
+	}
+
+	/**
+	 * Days off needed after a full live-in week, for pins and carry-overs: solver_tuning
+	 * daysOffAfterLiveIn when "Days off after a live-in week" is on and HARD, else 0 (V049).
+	 */
+	private static int hardLiveInDaysOff(com.midco.rota.opt.RotaConstraintConfiguration configuration) {
+		org.optaplanner.core.api.score.buildin.hardsoftlong.HardSoftLongScore weight = configuration.getDaysOffAfterLiveInWeek();
+		if (weight == null || weight.hardScore() == 0) {
+			return 0;
+		}
+		return com.midco.rota.opt.SolverTuning.current().getDaysOffAfterLiveIn();
+	}
+
+	/**
+	 * Last pre-solve step for "Max weekly hours exceeded" (HARD): per carer, while a week is over
+	 * their max as the solver scores it, free the latest pre-set shift in that week (a carry-over
+	 * before a pin; lead locks stay) and its sleep-in. Pins freed here are listed as skipped.
+	 * Catches a live-in week whose pins didn't all go in, so its sleep-ins count after all.
+	 */
+	private static void releaseOverWeeklyMax(List<ShiftAssignment> assignments,
+			List<com.midco.rota.model.SkippedPin> skippedPins) {
+		Map<Integer, List<ShiftAssignment>> byEmp = new HashMap<>();
+		for (ShiftAssignment sa : assignments) {
+			if (sa instanceof com.midco.rota.model.WorkShiftAssignment && sa.getEmployee() != null) {
+				byEmp.computeIfAbsent(sa.getEmployee().getId(), k -> new ArrayList<>()).add(sa);
+			}
+		}
+		int released = 0;
+		for (List<ShiftAssignment> list : byEmp.values()) {
+			Employee emp = list.get(0).getEmployee();
+			while (true) {
+				List<java.time.LocalDate> overWeeks = com.midco.rota.opt.RotaConstraintProvider.weeksOverMax(emp,
+						withFollowers(list));
+				if (overWeeks.isEmpty()) {
+					break;
+				}
+				ShiftAssignment victim = list.stream()
+						.filter(sa -> !isLeadLock(sa) && sa.getShift() != null && sa.getShift().getShiftStart() != null
+								&& overWeeks.contains(sa.getShift().getShiftStart().with(java.time.DayOfWeek.MONDAY)))
+						.max(java.util.Comparator.comparing((ShiftAssignment sa) -> !sa.isPinned())
+								.thenComparing(sa -> sa.getShift().getShiftStart()))
+						.orElse(null);
+				if (victim == null) {
+					break; // only lead locks left in that week
+				}
+				if (victim.isPinned()) {
+					var t = victim.getShift().getShiftTemplate();
+					skippedPins.add(new com.midco.rota.model.SkippedPin(victim.getShift().getShiftStart(), t.getLocation(),
+							t.getShiftTypeCode(), t.getId() == null ? null : t.getId().longValue(), null,
+							emp.getId() == null ? null : emp.getId().longValue(), emp.getName(),
+							"Would take the carer over their max " + emp.getMaxHrs().stripTrailingZeros().toPlainString()
+									+ " hours that week (sleep-ins count unless it is a full live-in week)"));
+				}
+				victim.setPinned(false);
+				victim.setSeedLocked(false);
+				victim.setEmployee(null);
+				if (victim instanceof com.midco.rota.model.WorkShiftAssignment w && w.getPairedFollower() != null) {
+					w.getPairedFollower().setEmployee(null);
+				}
+				list.remove(victim);
+				released++;
+			}
+		}
+		if (released > 0) {
+			logger.info("Released {} pinned/carried-over shift(s) still over the carer's weekly max hours", released);
+		}
 	}
 
 	/** The shifts plus each one's paired sleep-in, if it has one. */
@@ -749,7 +835,7 @@ public class SolverTrigger {
 	 * of (days since periodStart) by 7.
 	 */
 	private List<com.midco.rota.model.SkippedPin> applyTemplateBasedPinning(List<ShiftAssignment> shiftAssignments,
-			List<Employee> employees, int locationCap, long restMins, boolean weeklyCap) {
+			List<Employee> employees, int locationCap, long restMins, boolean weeklyCap, int daysOffAfterLiveIn) {
 		List<com.midco.rota.model.SkippedPin> skipped = new ArrayList<>();
 		int skippedShortRest = 0;
 		int skippedLocations = 0;
@@ -835,16 +921,47 @@ public class SolverTrigger {
 			});
 		}
 
+		// Live-in weeks the pins set up (V049): from the first day of such a week its sleep-ins are
+		// left out of the weekly max hours check (Check 6), as they will be once the week is in.
+		Map<Integer, List<ShiftAssignment>> pinnedLeaders = new HashMap<>();
+		for (ShiftAssignment sa : shiftAssignments) {
+			if (sa instanceof com.midco.rota.model.WorkShiftAssignment w && w.getPairedFollower() != null
+					&& sa.getShift() != null && sa.getShift().getShiftTemplate() != null && sa.getShift().getShiftStart() != null) {
+				List<PinnedTemplateAssignment> pins = pinsByTemplateAndWeek.get(sa.getShift().getShiftTemplate().getId().longValue()
+						+ ":" + weekOfPeriod(periodStart, sa.getShift().getShiftStart()));
+				if (pins != null) {
+					for (PinnedTemplateAssignment pin : pins) {
+						pinnedLeaders.computeIfAbsent(pin.getEmployeeId().intValue(), k -> new ArrayList<>()).add(sa);
+					}
+				}
+			}
+		}
+		Map<Integer, Set<LocalDate>> plannedLiveIn = new HashMap<>();
+		pinnedLeaders.forEach((id, leaders) -> plannedLiveIn.put(id,
+				com.midco.rota.opt.RotaConstraintProvider.plannedLiveInWeekDates(leaders)));
+
 		// Track assignments per employee per day (for conflict detection)
 		Map<String, Set<String>> employeeDayAssignments = new HashMap<>(); // shift-type codes
 		Map<Integer, List<ShiftAssignment>> pinnedByEmployee = new HashMap<>();
-		Map<Integer, java.util.TreeSet<java.time.LocalDate>> pinnedDays = new HashMap<>();
 
-		// Apply pins in date order, so when a run of pins would break 6:1 it is the 7th
+		// The long days of a pinned live-in week go first: the carer's other pins next to the week
+		// (a weekend at another house just before it, a shift in the days off after it) are the
+		// ones left for the solver, not the end of the live-in week.
+		Set<ShiftAssignment> liveInWeekPins = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		pinnedLeaders.forEach((id, leaders) -> {
+			Set<LocalDate> week = plannedLiveIn.getOrDefault(id, Set.of());
+			for (ShiftAssignment sa : leaders) {
+				if (week.contains(sa.getShift().getShiftStart())) {
+					liveInWeekPins.add(sa);
+				}
+			}
+		});
+
+		// Then in date order, so when a run of pins would break 6:1 it is the 7th
 		// consecutive day that gets left for the solver, not an arbitrary earlier one.
 		List<ShiftAssignment> inDateOrder = new ArrayList<>(shiftAssignments);
-		inDateOrder.sort(java.util.Comparator.comparing(
-				sa -> sa.getShift() == null || sa.getShift().getShiftStart() == null ? java.time.LocalDate.MIN
+		inDateOrder.sort(java.util.Comparator.comparing((ShiftAssignment sa) -> !liveInWeekPins.contains(sa))
+				.thenComparing(sa -> sa.getShift() == null || sa.getShift().getShiftStart() == null ? java.time.LocalDate.MIN
 						: sa.getShift().getShiftStart()));
 		for (ShiftAssignment assignment : inDateOrder) {
 			Shift shift = assignment.getShift();
@@ -910,18 +1027,29 @@ public class SolverTrigger {
 
 				// Check 1d: compliance 6:1 - a pin must not give this carer a 7th day in a row.
 				// Standing pins set 6 days a week can still chain across a week boundary
-				// (off Monday of week 1, off Sunday of week 2 = 12 days on).
-				java.util.TreeSet<java.time.LocalDate> days = new java.util.TreeSet<>(
-						pinnedDays.getOrDefault(empId, new java.util.TreeSet<>()));
-				days.add(shift.getShiftStart());
-				if (com.midco.rota.opt.RotaConstraintProvider.sixOneApplies(employee)
-						&& com.midco.rota.opt.RotaConstraintProvider.sevenDayRuns(days) > 0) {
-					skippedSixOne++;
-					skipped.add(skippedPin(shift, pin, employee, "Would be a 7th day in a row (6:1)"));
-					logger.warn("Skipping pin: {} onto {} {} {} would be a 7th consecutive day (6:1) - review this pin",
-							employee.getName(), shift.getShiftTemplate().getLocation(), shift.getShiftStart(),
-							shift.getShiftTemplate().getShiftTypeCode());
-					continue;
+				// (off Monday of week 1, off Sunday of week 2 = 12 days on). A full live-in week
+				// (7 days of long day + its sleep-in at one house) is allowed, and must be
+				// followed by solver_tuning daysOffAfterLiveIn days off (V049).
+				if (com.midco.rota.opt.RotaConstraintProvider.sixOneApplies(employee)) {
+					List<ShiftAssignment> proposed = new ArrayList<>(pinnedByEmployee.getOrDefault(empId, List.of()));
+					proposed.add(assignment);
+					proposed = withFollowers(proposed);
+					String sixOneReason = null;
+					if (com.midco.rota.opt.RotaConstraintProvider.sixOneBreaches(employee, proposed) > 0) {
+						sixOneReason = "Would be a 7th day in a row (6:1)"
+								+ (com.midco.rota.opt.RotaConstraintProvider.sixOneBreaches(proposed) > 0 ? "" : LAST_ROTA);
+					} else if (com.midco.rota.opt.RotaConstraintProvider.liveInRestBreaches(employee, proposed, daysOffAfterLiveIn) > 0) {
+						sixOneReason = "Within " + daysOffAfterLiveIn + " days after a live-in week (days off needed)"
+								+ (com.midco.rota.opt.RotaConstraintProvider.liveInRestBreaches(proposed, daysOffAfterLiveIn) > 0 ? "" : LAST_ROTA);
+					}
+					if (sixOneReason != null) {
+						skippedSixOne++;
+						skipped.add(skippedPin(shift, pin, employee, sixOneReason));
+						logger.warn("Skipping pin: {} onto {} {} {}: {} - review this pin",
+								employee.getName(), shift.getShiftTemplate().getLocation(), shift.getShiftStart(),
+								shift.getShiftTemplate().getShiftTypeCode(), sixOneReason);
+						continue;
+					}
 				}
 
 				// Check 2: Same-day conflict detection
@@ -973,9 +1101,25 @@ public class SolverTrigger {
 				if (empPins != null && com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(empPins, assignment, restMins)) {
 					skippedShortRest++;
 					skipped.add(skippedPin(shift, pin, employee,
-							"Under " + (restMins / 60) + " hours' rest after the carer's previous pinned shift"));
+							"Under " + (restMins / 60) + " hours' rest next to another of the carer's pinned shifts"));
 					logger.warn("Skipping pin: {} {} {} {} is under the minimum rest next to another pin", employee.getName(),
 							shift.getShiftTemplate().getLocation(), shift.getShiftStart(),
+							shift.getShiftTemplate().getShiftTypeCode());
+					continue;
+				}
+
+				// Check 4c: the carer's last shifts of the previous rota (history): no overlap, nothing
+				// but a waking night straight after a waking night, and the minimum rest.
+				List<ShiftAssignment> lastRota = employee.getPriorShifts();
+				if (!lastRota.isEmpty() && (lastRota.stream()
+						.anyMatch(p -> com.midco.rota.opt.ShiftOverlap.overlaps(p, assignment)
+								|| com.midco.rota.opt.RotaConstraintProvider.wakingNightClash(p, assignment))
+						|| com.midco.rota.opt.RotaConstraintProvider.shortRestNextTo(lastRota, assignment, restMins))) {
+					skippedShortRest++;
+					skipped.add(skippedPin(shift, pin, employee,
+							"Too soon after the carer's last shift of the previous rota (rest or waking night)"));
+					logger.warn("Skipping pin: {} {} {} {} is too soon after their last shift of the previous rota",
+							employee.getName(), shift.getShiftTemplate().getLocation(), shift.getShiftStart(),
 							shift.getShiftTemplate().getShiftTypeCode());
 					continue;
 				}
@@ -1000,7 +1144,8 @@ public class SolverTrigger {
 				// Check 6: weekly max hours, sleep-ins included (V046). Pins go in date order, so the
 				// pin that would take the carer over is the one left for the solver.
 				if (weeklyCap && com.midco.rota.opt.RotaConstraintProvider.overWeeklyMax(employee,
-						withFollowers(empPins == null ? List.of() : empPins), withFollowers(List.of(assignment)))) {
+						withFollowers(empPins == null ? List.of() : empPins), withFollowers(List.of(assignment)),
+						plannedLiveIn.getOrDefault(empId, Set.of()))) {
 					skippedHours++;
 					skipped.add(skippedPin(shift, pin, employee,
 							"Would take the carer over their max " + employee.getMaxHrs().stripTrailingZeros().toPlainString()
@@ -1021,7 +1166,6 @@ public class SolverTrigger {
 				employeeDayAssignments.computeIfAbsent(conflictKey, k -> new HashSet<>())
 						.add(shift.getShiftTemplate().getShiftTypeCode());
 				pinnedByEmployee.computeIfAbsent(empId, k -> new ArrayList<>()).add(assignment);
-				pinnedDays.computeIfAbsent(empId, k -> new java.util.TreeSet<>()).add(shift.getShiftStart());
 
 				logger.debug("✅ PINNED: {} to {} {} {}", employee.getName(), shift.getShiftTemplate().getLocation(),
 						shift.getShiftStart(), shift.getShiftTemplate().getShiftType());

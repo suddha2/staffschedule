@@ -143,7 +143,7 @@ public class RotaConstraintProvider implements ConstraintProvider {
 				minWeeklyHoursConstraint(factory), permanentIdleWeek(factory), penalizeOverloading(factory),
 				permanentBelowWeeklyMinimum(factory), permanentBelowUsualEarnings(factory),
 				permanentAboveUsualHours(factory), zeroHoursFairShare(factory),
-				maxConsecutiveWorkingDays(factory),
+				maxConsecutiveWorkingDays(factory), daysOffAfterLiveInWeek(factory),
 				encourageBalancedHours(factory), rewardZeroHoursAssignments(factory),
 
 				// Preferences
@@ -455,20 +455,20 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	/**
 	 * A carer's hours in one week (Mon-Sun, by shift start date) may not go over their max hours.
 	 * Every shift counts, sleep-ins included (V046: Clinton Mariga was on 65.5 worked hours plus
-	 * four sleep-ins, 113.5 in all, against a max of 72). Penalty per minute over.
-	 * Weight and HARD/SOFT in constraint_setting; when HARD, pins and carry-overs that would go
-	 * over are left out before the solve ({@link #overWeeklyMax}).
+	 * four sleep-ins, 113.5 in all, against a max of 72), except the sleep-ins of a full live-in
+	 * week (V049, {@link #workRuns}): there the long days count and the nights are the "living
+	 * in". Penalty per minute over, summed across the weeks. Weight and HARD/SOFT in
+	 * constraint_setting; when HARD, pins and carry-overs that would go over are left out before
+	 * the solve ({@link #overWeeklyMax}).
 	 */
 	private Constraint maxWeeklyHoursConstraint(ConstraintFactory factory) {
 		return factory.forEachIncludingNullVars(ShiftAssignment.class).filter(sa -> sa.getEmployee() != null)
 				.filter(sa -> sa.getEmployee().getMaxHrs() != null) // no maximum set = nothing to exceed
 				.filter(sa -> sa.getShift() != null && sa.getShift().getShiftStart() != null)
-				.groupBy(ShiftAssignment::getEmployee, sa -> YearWeek.from(sa.getShift().getShiftStart()),
-						ConstraintCollectors.sumLong(sa -> sa.getShift().getDurationInMins()))
-				.filter((employee, week, totalMinutes) -> totalMinutes > (employee.getMaxHrs().longValue() * 60))
-				.penalizeConfigurable(
-						(employee, week,
-								totalMinutes) -> (int) (totalMinutes - (employee.getMaxHrs().longValue() * 60)))
+				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
+				.filter((employee, shifts) -> weeklyExcessMinutes(employee, shifts) > 0)
+				.penalizeConfigurable((employee, shifts) -> (int) Math.min(Integer.MAX_VALUE,
+						weeklyExcessMinutes(employee, shifts)))
 				.asConstraint("Max weekly hours exceeded");
 	}
 
@@ -675,14 +675,69 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * Weight in constraint_setting (V036).
 	 */
 	private Constraint wakingNightThenNextDayShift(ConstraintFactory factory) {
-		return factory.forEach(ShiftAssignment.class)
+		return penalizePairs(factory.forEach(ShiftAssignment.class)
 				.filter(sa -> sa.getEmployee() != null && sa.getShift() != null && countsAsWork(sa))
-				.join(ShiftAssignment.class,
-						Joiners.equal(ShiftAssignment::getEmployee),
-						Joiners.lessThan(ShiftAssignment::getPlanningId))
-				.filter(RotaConstraintProvider::wakingNightClash)
+				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
+				.map((emp, shifts) -> new CarerPairs(emp, wakingNightPairs(emp, shifts))),
+				"Shift straight after a waking night");
+	}
+
+	/**
+	 * Two of a carer's shifts breaking a rule between them, {@code a} first. {@code firstIsHistory}:
+	 * {@code a} is from the carer's history before the window ({@link Employee#getPriorShifts}),
+	 * not in this rota.
+	 */
+	public record ShiftPair(ShiftAssignment a, ShiftAssignment b, boolean firstIsHistory) {
+		java.util.Collection<Object> inRota() {
+			return firstIsHistory ? List.of(b) : List.of(a, b);
+		}
+	}
+
+	/** One carer's breaking pairs, worked out once per change to their shifts. */
+	record CarerPairs(Employee employee, List<ShiftPair> pairs) {
+	}
+
+	/**
+	 * One match per pair (as the screens count breaches), justified by both shifts and charged
+	 * only to the ones in this rota (the history can't be changed).
+	 */
+	private static Constraint penalizePairs(
+			org.optaplanner.core.api.score.stream.uni.UniConstraintStream<CarerPairs> perCarer, String name) {
+		return perCarer.filter(c -> !c.pairs().isEmpty())
+				.flattenLast(CarerPairs::pairs)
 				.penalizeConfigurable()
-				.asConstraint("Shift straight after a waking night");
+				.justifyWith((pair, score) -> org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score,
+						pair.a(), pair.b()))
+				.indictWith(ShiftPair::inRota)
+				.asConstraint(name);
+	}
+
+	/**
+	 * Every (waking night, worked non-waking-night shift the next date) for a carer, with their
+	 * history in front, so a waking night on the last night of the previous rota counts. Pairs
+	 * wholly in the history are left out.
+	 */
+	public static List<ShiftPair> wakingNightPairs(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		List<ShiftPair> out = new ArrayList<>();
+		List<ShiftAssignment> prior = emp == null ? List.of() : emp.getPriorShifts();
+		List<ShiftAssignment> all = withPrior(emp, shifts);
+		for (ShiftAssignment next : shifts) {
+			for (ShiftAssignment night : all) {
+				if (wakingNightThen(night, next)) {
+					out.add(new ShiftPair(night, next, containsSame(prior, night)));
+				}
+			}
+		}
+		return out;
+	}
+
+	private static boolean containsSame(List<ShiftAssignment> list, ShiftAssignment sa) {
+		for (ShiftAssignment x : list) {
+			if (x == sa) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static final String WAKING_NIGHT = "WAKING_NIGHT";
@@ -737,19 +792,45 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * and a 22:00 sleep-in) needs the full rest (V046). Only consecutive shifts are compared, so
 	 * the long-day-to-long-day gap of the live-in pattern is never measured.
 	 * Overlaps are left to the overlap rule. Weight and hard/soft in constraint_setting (V043).
+	 * The carer's first shift in the window is checked against their last one before it (history).
 	 */
 	private Constraint minRestBetweenShifts(ConstraintFactory factory) {
-		return factory.forEach(ShiftAssignment.class)
+		return penalizePairs(factory.forEach(ShiftAssignment.class)
 				.filter(RotaConstraintProvider::restBlock)
-				.join(ShiftAssignment.class,
-						Joiners.equal(ShiftAssignment::getEmployee),
-						Joiners.lessThan(ShiftAssignment::getPlanningId),
-						Joiners.filtering((a, b) -> restBlock(b) && shortRestPair(a, b, minRestMinutes())))
-				.ifNotExists(ShiftAssignment.class,
-						Joiners.equal((a, b) -> a.getEmployee(), ShiftAssignment::getEmployee),
-						Joiners.filtering((a, b, z) -> z != a && z != b && restBlock(z) && startsBetween(a, b, z)))
-				.penalizeConfigurable()
-				.asConstraint("Minimum rest between shifts");
+				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
+				.map((emp, blocks) -> new CarerPairs(emp, shortRestPairs(emp, blocks, minRestMinutes()))),
+				"Minimum rest between shifts");
+	}
+
+	/**
+	 * A carer's consecutive blocks (in start order, with their history in front) whose rest is
+	 * under {@code minRestMins}: what "Minimum rest between shifts" penalises, one per pair. Only
+	 * pairs ending in {@code shifts} count; pairs wholly in the history are left out.
+	 */
+	public static List<ShiftPair> shortRestPairs(Employee emp, java.util.Collection<ShiftAssignment> shifts,
+			long minRestMins) {
+		List<ShiftPair> out = new ArrayList<>();
+		if (minRestMins <= 0) {
+			return out;
+		}
+		List<ShiftAssignment> prior = emp == null ? List.of() : emp.getPriorShifts();
+		List<ShiftAssignment> blocks = new ArrayList<>();
+		for (ShiftAssignment sa : withPrior(emp, shifts)) {
+			if (restBlock(sa)) {
+				blocks.add(sa);
+			}
+		}
+		blocks.sort(java.util.Comparator.comparing(RotaConstraintProvider::startOf));
+		for (int i = 1; i < blocks.size(); i++) {
+			ShiftAssignment first = blocks.get(i - 1), next = blocks.get(i);
+			if (containsSame(prior, next)) {
+				continue;
+			}
+			if (shortRestPair(first, next, minRestMins)) {
+				out.add(new ShiftPair(first, next, containsSame(prior, first)));
+			}
+		}
+		return out;
 	}
 
 	/** solver_tuning minRestHours in minutes; 0 = rule off. */
@@ -763,12 +844,6 @@ public class RotaConstraintProvider implements ConstraintProvider {
 				&& !(sa instanceof com.midco.rota.model.FollowerShiftAssignment) && startOf(sa) != null && endOf(sa) != null;
 	}
 
-	/** z starts strictly between the starts of a and b (in either order): a and b are not consecutive. */
-	private static boolean startsBetween(ShiftAssignment a, ShiftAssignment b, ShiftAssignment z) {
-		java.time.LocalDateTime sa = startOf(a), sb = startOf(b), sz = startOf(z);
-		java.time.LocalDateTime lo = sa.isBefore(sb) ? sa : sb, hi = sa.isBefore(sb) ? sb : sa;
-		return sz.isAfter(lo) && sz.isBefore(hi);
-	}
 
 	/** The paired sleep-in carried by this leader for the same carer, or null. */
 	private static ShiftAssignment carriedSleepIn(ShiftAssignment sa) {
@@ -1072,17 +1147,36 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * (sleep-ins included) across week boundaries, so two weeks can't chain into 12 days.
 	 * One match per 7-day run (8 days in a row = 2). Weight/severity in constraint_setting
 	 * (V031, HARD): a slot with no compliant carer is left empty rather than break it.
-	 * Days worked before the solve window aren't visible.
+	 * Days just before the window count from the carer's history ({@link Employee#getPriorShifts});
+	 * only days inside the window are penalised.
+	 * <p>One exception (V049): a full live-in week, exactly 7 days in a row each of which is a
+	 * long day plus its own sleep-in at one house and nothing else ({@link #workRuns}). It is
+	 * followed by days off ("Days off after a live-in week").
 	 */
 	private Constraint maxConsecutiveWorkingDays(ConstraintFactory factory) {
 		return factory.forEach(ShiftAssignment.class)
 				.filter(sa -> sa.getEmployee() != null && sa.getShift() != null && sa.getShift().getShiftStart() != null)
 				.filter(sa -> sixOneApplies(sa.getEmployee()))
-				.groupBy(ShiftAssignment::getEmployee,
-						ConstraintCollectors.toSortedSet(sa -> sa.getShift().getShiftStart()))
-				.filter((emp, days) -> sevenDayRuns(days) > 0)
-				.penalizeConfigurable((emp, days) -> sevenDayRuns(days))
+				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
+				.filter((emp, shifts) -> sixOneBreaches(emp, shifts) > 0)
+				.penalizeConfigurable((emp, shifts) -> sixOneBreaches(emp, shifts))
 				.asConstraint("Max 6 consecutive working days");
+	}
+
+	/**
+	 * After a full live-in week (the one 7-day run 6:1 allows, {@link #workRuns}) the carer has
+	 * solver_tuning daysOffAfterLiveIn days off (V049). One match per day worked inside that
+	 * window. Weight and HARD/SOFT in constraint_setting.
+	 */
+	private Constraint daysOffAfterLiveInWeek(ConstraintFactory factory) {
+		final int daysOff = SolverTuning.current().getDaysOffAfterLiveIn();
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> sa.getEmployee() != null && sa.getShift() != null && sa.getShift().getShiftStart() != null)
+				.filter(sa -> sixOneApplies(sa.getEmployee()))
+				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
+				.filter((emp, shifts) -> liveInRestBreaches(emp, shifts, daysOff) > 0)
+				.penalizeConfigurable((emp, shifts) -> liveInRestBreaches(emp, shifts, daysOff))
+				.asConstraint("Days off after a live-in week");
 	}
 
 	/**
@@ -1170,32 +1264,340 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * Pre-solve check (pins, carry-overs, lead locks): would giving {@code emp} the shifts in
 	 * {@code adding} (a shift and its sleep-in) on top of {@code held} take any of those weeks
 	 * over their max hours? Counted the way "Max weekly hours exceeded" counts: every shift,
-	 * sleep-ins included, Mon-Sun by start date. False when the carer has no max set.
+	 * sleep-ins included, Mon-Sun by start date, except in a full live-in week. False when the
+	 * carer has no max set.
 	 */
 	public static boolean overWeeklyMax(Employee emp, java.util.Collection<ShiftAssignment> held,
 			java.util.Collection<ShiftAssignment> adding) {
+		return overWeeklyMax(emp, held, adding, Set.of());
+	}
+
+	/**
+	 * As {@link #overWeeklyMax(Employee, java.util.Collection, java.util.Collection)}, with the
+	 * dates of live-in weeks the carer is pinned or carried over for ({@link #plannedLiveInWeekDates}).
+	 * Pins go in one day at a time, so a live-in week is only complete at its 7th day: on those
+	 * dates the sleep-ins are left out from the first day. SolverTrigger releases anything still
+	 * over once everything fixed is in, in case the week did not all go in.
+	 */
+	public static boolean overWeeklyMax(Employee emp, java.util.Collection<ShiftAssignment> held,
+			java.util.Collection<ShiftAssignment> adding, Set<LocalDate> plannedLiveIn) {
 		if (emp == null || emp.getMaxHrs() == null || adding.isEmpty()) {
 			return false;
 		}
 		long capMins = emp.getMaxHrs().longValue() * 60;
-		Map<YearWeek, Long> minsByWeek = new java.util.HashMap<>();
+		java.util.Set<YearWeek> weeks = new HashSet<>();
 		for (ShiftAssignment sa : adding) {
 			if (sa.getShift() != null && sa.getShift().getShiftStart() != null) {
-				minsByWeek.merge(YearWeek.from(sa.getShift().getShiftStart()), sa.getShift().getDurationInMins(), Long::sum);
+				weeks.add(YearWeek.from(sa.getShift().getShiftStart()));
 			}
 		}
-		java.util.Set<ShiftAssignment> addingSet = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-		addingSet.addAll(adding);
-		for (ShiftAssignment sa : held) {
-			if (addingSet.contains(sa) || sa.getShift() == null || sa.getShift().getShiftStart() == null) {
-				continue;
-			}
-			YearWeek wk = YearWeek.from(sa.getShift().getShiftStart());
-			if (minsByWeek.containsKey(wk)) {
-				minsByWeek.merge(wk, sa.getShift().getDurationInMins(), Long::sum);
+		List<ShiftAssignment> all = new ArrayList<>(held);
+		all.addAll(adding);
+		Map<YearWeek, Long> minsByWeek = weeklyMinutes(emp, all, plannedLiveIn);
+		return weeks.stream().anyMatch(wk -> minsByWeek.getOrDefault(wk, 0L) > capMins);
+	}
+
+	/**
+	 * Dates of the live-in weeks a carer is set up for before the solve: given the long days
+	 * (leaders with a paired sleep-in) they are pinned or carried over to, the first 7 days of
+	 * every run of 7 or more consecutive days at one house.
+	 */
+	public static Set<LocalDate> plannedLiveInWeekDates(java.util.Collection<? extends ShiftAssignment> leaders) {
+		Map<String, java.util.TreeSet<LocalDate>> byHouse = new java.util.HashMap<>();
+		for (ShiftAssignment sa : leaders) {
+			if (sa instanceof WorkShiftAssignment w && w.getPairedFollower() != null && sa.getShift() != null
+					&& sa.getShift().getShiftStart() != null && sa.getShift().getShiftTemplate() != null) {
+				byHouse.computeIfAbsent(sa.getShift().getShiftTemplate().getLocation(), k -> new java.util.TreeSet<>())
+						.add(sa.getShift().getShiftStart());
 			}
 		}
-		return minsByWeek.values().stream().anyMatch(m -> m > capMins);
+		Set<LocalDate> out = new HashSet<>();
+		for (java.util.TreeSet<LocalDate> dates : byHouse.values()) {
+			List<LocalDate> run = new ArrayList<>();
+			for (LocalDate d : dates) {
+				if (!run.isEmpty() && !run.get(run.size() - 1).plusDays(1).equals(d)) {
+					run.clear();
+				}
+				run.add(d);
+				if (run.size() == LIVE_IN_WEEK_DAYS) {
+					out.addAll(run);
+				}
+			}
+		}
+		return out;
+	}
+
+	// ========== LIVE-IN WEEKS (V049) ==========
+
+	/** A live-in week: the one run of consecutive days 6:1 allows. */
+	public static final int LIVE_IN_WEEK_DAYS = 7;
+
+	/**
+	 * One run of consecutive working days for a carer (any shift, sleep-ins included, by start
+	 * date). {@code liveInHouse} is set when every day of the run is a live-in day at that one
+	 * house; {@code liveInWeek} when such a run is exactly {@link #LIVE_IN_WEEK_DAYS} long.
+	 */
+	public record WorkRun(LocalDate first, LocalDate last, int days, String liveInHouse) {
+		public boolean liveInWeek() {
+			return liveInHouse != null && days == LIVE_IN_WEEK_DAYS;
+		}
+
+		boolean contains(LocalDate d) {
+			return !d.isBefore(first) && !d.isAfter(last);
+		}
+	}
+
+	/**
+	 * The house when a carer's shifts on one date are exactly a leader shift and its own paired
+	 * follower (a long day 07:00-22:00 and its sleep-in 22:00-07:00): the way a live-in day is
+	 * set up. Null for anything else, including a day with any other shift.
+	 */
+	static String liveInHouse(List<ShiftAssignment> day) {
+		if (day.size() != 2) {
+			return null;
+		}
+		WorkShiftAssignment leader = null;
+		FollowerShiftAssignment follower = null;
+		for (ShiftAssignment sa : day) {
+			if (sa instanceof WorkShiftAssignment w) {
+				leader = w;
+			} else if (sa instanceof FollowerShiftAssignment f) {
+				follower = f;
+			}
+		}
+		if (leader == null || follower == null || leader.getShift().getShiftTemplate() == null
+				|| follower.getShift().getShiftTemplate() == null) {
+			return null;
+		}
+		ShiftTemplate lt = leader.getShift().getShiftTemplate();
+		ShiftTemplate ft = follower.getShift().getShiftTemplate();
+		// Linked in the solver; on a saved rota the link may not be set, so fall back to what the
+		// linker pairs on: same house, same date, a configured leader/follower pair of types.
+		boolean paired = leader.getPairedFollower() == follower
+				|| (lt.getLocation() != null && lt.getLocation().equals(ft.getLocation())
+						&& ShiftTypeMeta.isLeaderFollowerPair(lt.getShiftTypeCode(), ft.getShiftTypeCode()));
+		return paired ? lt.getLocation() : null;
+	}
+
+	/** One carer's shifts by start date, each shift once (the same entity may be passed twice). */
+	private static java.util.TreeMap<LocalDate, List<ShiftAssignment>> byDate(java.util.Collection<ShiftAssignment> shifts) {
+		java.util.TreeMap<LocalDate, List<ShiftAssignment>> out = new java.util.TreeMap<>();
+		Set<ShiftAssignment> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		for (ShiftAssignment sa : shifts) {
+			if (sa != null && sa.getShift() != null && sa.getShift().getShiftStart() != null && seen.add(sa)) {
+				out.computeIfAbsent(sa.getShift().getShiftStart(), k -> new ArrayList<>()).add(sa);
+			}
+		}
+		return out;
+	}
+
+	/** A carer's runs of consecutive working days, in date order. */
+	public static List<WorkRun> workRuns(java.util.Collection<ShiftAssignment> shifts) {
+		return workRuns(byDate(shifts));
+	}
+
+	private static List<WorkRun> workRuns(java.util.TreeMap<LocalDate, List<ShiftAssignment>> byDate) {
+		List<WorkRun> runs = new ArrayList<>();
+		LocalDate first = null, prev = null;
+		String house = null;
+		boolean allLiveIn = true;
+		for (Map.Entry<LocalDate, List<ShiftAssignment>> e : byDate.entrySet()) {
+			LocalDate d = e.getKey();
+			String h = liveInHouse(e.getValue());
+			if (prev == null || !prev.plusDays(1).equals(d)) {
+				if (prev != null) {
+					runs.add(run(first, prev, allLiveIn ? house : null));
+				}
+				first = d;
+				house = h;
+				allLiveIn = h != null;
+			} else if (h == null || !h.equals(house)) {
+				allLiveIn = false;
+			}
+			prev = d;
+		}
+		if (prev != null) {
+			runs.add(run(first, prev, allLiveIn ? house : null));
+		}
+		return runs;
+	}
+
+	private static WorkRun run(LocalDate first, LocalDate last, String house) {
+		return new WorkRun(first, last, (int) ChronoUnit.DAYS.between(first, last) + 1, house);
+	}
+
+	/**
+	 * Days that break 6:1: the 7th and later day of every run, except a full live-in week.
+	 * Same count as {@link #sevenDayRuns} for a carer with no live-in week.
+	 */
+	public static List<LocalDate> sixOneBreachDays(java.util.Collection<ShiftAssignment> shifts) {
+		List<LocalDate> out = new ArrayList<>();
+		for (WorkRun r : workRuns(shifts)) {
+			if (!r.liveInWeek()) {
+				for (LocalDate d = r.first().plusDays(6); !d.isAfter(r.last()); d = d.plusDays(1)) {
+					out.add(d);
+				}
+			}
+		}
+		return out;
+	}
+
+	public static int sixOneBreaches(java.util.Collection<ShiftAssignment> shifts) {
+		int n = 0;
+		for (WorkRun r : workRuns(shifts)) {
+			if (!r.liveInWeek() && r.days() > 6) {
+				n += r.days() - 6;
+			}
+		}
+		return n;
+	}
+
+	/**
+	 * Days worked within {@code daysOff} days after a full live-in week (the day straight after
+	 * is never worked: it would make the run 8 days, a 6:1 breach). {@code daysOff} 0 = off.
+	 */
+	public static List<LocalDate> liveInRestBreachDays(java.util.Collection<ShiftAssignment> shifts, int daysOff) {
+		List<LocalDate> out = new ArrayList<>();
+		if (daysOff <= 0) {
+			return out;
+		}
+		java.util.TreeMap<LocalDate, List<ShiftAssignment>> byDate = byDate(shifts);
+		for (WorkRun r : workRuns(byDate)) {
+			if (r.liveInWeek()) {
+				for (int i = 1; i <= daysOff; i++) {
+					if (byDate.containsKey(r.last().plusDays(i))) {
+						out.add(r.last().plusDays(i));
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	public static int liveInRestBreaches(java.util.Collection<ShiftAssignment> shifts, int daysOff) {
+		return liveInRestBreachDays(shifts, daysOff).size();
+	}
+
+	// ========== ACROSS THE PERIOD START ==========
+
+	/**
+	 * Days before a window that a carer's history covers: a live-in week, its days off and the day
+	 * before the week (to tell a 7-day run from a longer one). Enough for 6:1 (6 days), minimum
+	 * rest and a waking night the night before.
+	 */
+	public static int historyDays() {
+		return LIVE_IN_WEEK_DAYS + Math.max(0, SolverTuning.current().getDaysOffAfterLiveIn()) + 1;
+	}
+
+	/** The carer's history followed by {@code shifts}. */
+	public static List<ShiftAssignment> withPrior(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		List<ShiftAssignment> prior = emp == null ? List.of() : emp.getPriorShifts();
+		List<ShiftAssignment> all = new ArrayList<>(prior.size() + shifts.size());
+		all.addAll(prior);
+		all.addAll(shifts);
+		return all;
+	}
+
+	private static List<LocalDate> windowDaysOnly(Employee emp, List<LocalDate> days) {
+		if (emp == null || emp.getPriorShifts().isEmpty() || days.isEmpty()) {
+			return days;
+		}
+		Set<LocalDate> prior = new java.util.HashSet<>();
+		for (ShiftAssignment p : emp.getPriorShifts()) {
+			prior.add(p.getShift().getShiftStart());
+		}
+		return days.stream().filter(d -> !prior.contains(d)).toList();
+	}
+
+	/**
+	 * 6:1 breach days inside the window, counting the carer's history before it: a run that
+	 * started at the end of the last period goes on counting. Days in the history itself are
+	 * never returned (they can't be changed now).
+	 */
+	public static List<LocalDate> sixOneBreachDays(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		return windowDaysOnly(emp, sixOneBreachDays(withPrior(emp, shifts)));
+	}
+
+	public static int sixOneBreaches(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		return sixOneBreachDays(emp, shifts).size();
+	}
+
+	/** Days worked inside the window too soon after a live-in week, which may have ended last period. */
+	public static List<LocalDate> liveInRestBreachDays(Employee emp, java.util.Collection<ShiftAssignment> shifts,
+			int daysOff) {
+		return windowDaysOnly(emp, liveInRestBreachDays(withPrior(emp, shifts), daysOff));
+	}
+
+	public static int liveInRestBreaches(Employee emp, java.util.Collection<ShiftAssignment> shifts, int daysOff) {
+		return liveInRestBreachDays(emp, shifts, daysOff).size();
+	}
+
+	/**
+	 * Week minutes as scored, with the carer's history in, so a live-in week that started last
+	 * period still leaves its sleep-ins out; only weeks with a shift in {@code shifts} are returned.
+	 */
+	private static Map<YearWeek, Long> weeklyMinutes(Employee emp, java.util.Collection<ShiftAssignment> shifts,
+			Set<LocalDate> plannedLiveIn) {
+		if (emp == null || emp.getPriorShifts().isEmpty()) {
+			return weeklyMinutes(shifts, plannedLiveIn);
+		}
+		Map<YearWeek, Long> mins = weeklyMinutes(withPrior(emp, shifts), plannedLiveIn);
+		Set<YearWeek> weeks = new java.util.HashSet<>();
+		for (ShiftAssignment sa : shifts) {
+			if (sa.getShift() != null && sa.getShift().getShiftStart() != null) {
+				weeks.add(YearWeek.from(sa.getShift().getShiftStart()));
+			}
+		}
+		mins.keySet().retainAll(weeks);
+		return mins;
+	}
+
+	/**
+	 * Minutes per week (Mon-Sun by start date) as "Max weekly hours exceeded" counts them: every
+	 * shift, sleep-ins included, except the sleep-ins of a full live-in week, and (pre-solve) of
+	 * the {@code plannedLiveIn} dates.
+	 */
+	private static Map<YearWeek, Long> weeklyMinutes(java.util.Collection<ShiftAssignment> shifts,
+			Set<LocalDate> plannedLiveIn) {
+		java.util.TreeMap<LocalDate, List<ShiftAssignment>> byDate = byDate(shifts);
+		List<WorkRun> exempt = workRuns(byDate).stream().filter(WorkRun::liveInWeek).toList();
+		Map<YearWeek, Long> mins = new java.util.HashMap<>();
+		byDate.forEach((date, day) -> {
+			boolean liveIn = plannedLiveIn.contains(date) || exempt.stream().anyMatch(r -> r.contains(date));
+			for (ShiftAssignment sa : day) {
+				if (liveIn && sa instanceof FollowerShiftAssignment) {
+					continue; // the night of a live-in day
+				}
+				mins.merge(YearWeek.from(date), sa.getShift().getDurationInMins(), Long::sum);
+			}
+		});
+		return mins;
+	}
+
+	/** Minutes over the carer's max hours, summed across weeks; 0 when no max is set. */
+	public static long weeklyExcessMinutes(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		if (emp == null || emp.getMaxHrs() == null) {
+			return 0;
+		}
+		long capMins = emp.getMaxHrs().longValue() * 60;
+		return weeklyMinutes(emp, shifts, Set.of()).values().stream().mapToLong(m -> Math.max(0, m - capMins)).sum();
+	}
+
+	/** Weeks (their Monday) in which the carer is over their max hours, exactly as scored. */
+	public static List<LocalDate> weeksOverMax(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		if (emp == null || emp.getMaxHrs() == null) {
+			return List.of();
+		}
+		long capMins = emp.getMaxHrs().longValue() * 60;
+		Map<YearWeek, Long> mins = weeklyMinutes(emp, shifts, Set.of());
+		java.util.TreeSet<LocalDate> out = new java.util.TreeSet<>();
+		for (ShiftAssignment sa : shifts) {
+			if (sa.getShift() != null && sa.getShift().getShiftStart() != null
+					&& mins.getOrDefault(YearWeek.from(sa.getShift().getShiftStart()), 0L) > capMins) {
+				out.add(sa.getShift().getShiftStart().with(DayOfWeek.MONDAY));
+			}
+		}
+		return new ArrayList<>(out);
 	}
 
 	/** 6:1 applies to every carer, permanent and zero-hours alike (V039, 2026-11-02). */

@@ -84,4 +84,39 @@ public interface ShiftAssignmentRepository extends JpaRepository<ShiftAssignment
 			@Param("windowStart") LocalDate windowStart,
 			@Param("priorStart") LocalDate priorStart,
 			@Param("priorEnd") LocalDate priorEnd);
+
+	/**
+	 * What these carers worked on [from, to], the days just before a solve window that starts on
+	 * {@code windowStart}: (employee id, template id, shift date, assignment type WORK/FOLLOWER).
+	 * Every region, so a carer who worked elsewhere is seen too. For each region and date the
+	 * rota is the latest current one (schedule_version.is_current) whose solve covers that date
+	 * and started before the window, so a re-solve of the same period never reads itself.
+	 */
+	@Query(value = """
+			WITH cand AS (
+			    SELECT dsr.id, dsr.region, dsr.rota_id, dsr.start_date, dsr.end_date
+			    FROM deferred_solve_request dsr
+			    JOIN schedule_version sv ON sv.rota_id = dsr.rota_id AND sv.is_current = true
+			    WHERE dsr.rota_id IS NOT NULL
+			      AND dsr.start_date < CAST(:windowStart AS date)
+			      AND dsr.end_date >= CAST(:fromDate AS date)
+			      AND dsr.start_date <= CAST(:toDate AS date)),
+			win AS (
+			    SELECT DISTINCT ON (c.region, d.day) c.region, d.day, c.rota_id
+			    FROM cand c
+			    CROSS JOIN LATERAL (
+			        SELECT g::date AS day
+			        FROM generate_series(GREATEST(c.start_date, CAST(:fromDate AS date)),
+			                             LEAST(c.end_date, CAST(:toDate AS date)), interval '1 day') g) d
+			    ORDER BY c.region, d.day, c.start_date DESC, c.id DESC)
+			SELECT rsa.employee_id, s.shift_template_id, s.shift_start, rsa.assignment_type
+			FROM win w
+			JOIN rota_shift_assignment rsa ON rsa.rota_id = w.rota_id
+			JOIN shift s ON s.id = rsa.shift_id AND s.shift_start = w.day
+			WHERE rsa.employee_id IN (:employeeIds)
+			""", nativeQuery = true)
+	List<Object[]> findRecentWorkForCarers(@Param("employeeIds") java.util.Collection<Integer> employeeIds,
+			@Param("windowStart") LocalDate windowStart,
+			@Param("fromDate") LocalDate fromDate,
+			@Param("toDate") LocalDate toDate);
 }
