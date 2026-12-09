@@ -459,7 +459,8 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * week (V049, {@link #workRuns}): there the long days count and the nights are the "living
 	 * in". Penalty per minute over, summed across the weeks. Weight and HARD/SOFT in
 	 * constraint_setting; when HARD, pins and carry-overs that would go over are left out before
-	 * the solve ({@link #overWeeklyMax}).
+	 * the solve ({@link #overWeeklyMax}). The live-in work is only done for a carer with a week
+	 * over max counting every sleep-in ({@link #weeklyExcessMinutes}).
 	 */
 	private Constraint maxWeeklyHoursConstraint(ConstraintFactory factory) {
 		return factory.forEachIncludingNullVars(ShiftAssignment.class).filter(sa -> sa.getEmployee() != null)
@@ -675,11 +676,35 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * Weight in constraint_setting (V036).
 	 */
 	private Constraint wakingNightThenNextDayShift(ConstraintFactory factory) {
-		return penalizePairs(factory.forEach(ShiftAssignment.class)
+		// Pairs of the carer's shifts in this rota, plus each shift paired with itself for a waking
+		// night in the carer's history the night before (the window's first day).
+		return factory.forEach(ShiftAssignment.class)
 				.filter(sa -> sa.getEmployee() != null && sa.getShift() != null && countsAsWork(sa))
-				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
-				.map((emp, shifts) -> new CarerPairs(emp, wakingNightPairs(emp, shifts))),
-				"Shift straight after a waking night");
+				.join(ShiftAssignment.class,
+						Joiners.equal(ShiftAssignment::getEmployee),
+						Joiners.lessThanOrEqual(ShiftAssignment::getPlanningId),
+						Joiners.filtering((a, b) -> a == b ? priorWakingNightBefore(a) != null : wakingNightClash(a, b)))
+				.penalizeConfigurable()
+				.justifyWith((a, b, score) -> a == b
+						? org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score, priorWakingNightBefore(a), a)
+						: org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score, inTimeOrder(a, b)))
+				.indictWith((a, b) -> a == b ? List.of(a) : List.of(a, b))
+				.asConstraint("Shift straight after a waking night");
+	}
+
+	/** The waking night in the carer's history the night before {@code next}, when {@code next} can't follow it. */
+	private static ShiftAssignment priorWakingNightBefore(ShiftAssignment next) {
+		for (ShiftAssignment p : next.getEmployee().getPriorShifts()) {
+			if (wakingNightThen(p, next)) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	private static Object[] inTimeOrder(ShiftAssignment a, ShiftAssignment b) {
+		java.time.LocalDateTime sa = startOf(a), sb = startOf(b);
+		return sa != null && sb != null && sb.isBefore(sa) ? new Object[] { b, a } : new Object[] { a, b };
 	}
 
 	/**
@@ -691,25 +716,6 @@ public class RotaConstraintProvider implements ConstraintProvider {
 		java.util.Collection<Object> inRota() {
 			return firstIsHistory ? List.of(b) : List.of(a, b);
 		}
-	}
-
-	/** One carer's breaking pairs, worked out once per change to their shifts. */
-	record CarerPairs(Employee employee, List<ShiftPair> pairs) {
-	}
-
-	/**
-	 * One match per pair (as the screens count breaches), justified by both shifts and charged
-	 * only to the ones in this rota (the history can't be changed).
-	 */
-	private static Constraint penalizePairs(
-			org.optaplanner.core.api.score.stream.uni.UniConstraintStream<CarerPairs> perCarer, String name) {
-		return perCarer.filter(c -> !c.pairs().isEmpty())
-				.flattenLast(CarerPairs::pairs)
-				.penalizeConfigurable()
-				.justifyWith((pair, score) -> org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score,
-						pair.a(), pair.b()))
-				.indictWith(ShiftPair::inRota)
-				.asConstraint(name);
 	}
 
 	/**
@@ -795,11 +801,44 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * The carer's first shift in the window is checked against their last one before it (history).
 	 */
 	private Constraint minRestBetweenShifts(ConstraintFactory factory) {
-		return penalizePairs(factory.forEach(ShiftAssignment.class)
+		// Consecutive pairs of the carer's blocks in this rota (no other block starts between them),
+		// plus the carer's first block paired with itself, standing for (last block in their
+		// history, first block in the window).
+		return factory.forEach(ShiftAssignment.class)
 				.filter(RotaConstraintProvider::restBlock)
-				.groupBy(ShiftAssignment::getEmployee, ConstraintCollectors.toList())
-				.map((emp, blocks) -> new CarerPairs(emp, shortRestPairs(emp, blocks, minRestMinutes()))),
-				"Minimum rest between shifts");
+				.join(ShiftAssignment.class,
+						Joiners.equal(ShiftAssignment::getEmployee),
+						Joiners.lessThanOrEqual(ShiftAssignment::getPlanningId),
+						Joiners.filtering((a, b) -> restBlock(b)
+								&& (a == b ? shortRestPair(lastPriorBlock(a), a, minRestMinutes()) : shortRestPair(a, b, minRestMinutes()))))
+				.ifNotExists(ShiftAssignment.class,
+						Joiners.equal((a, b) -> a.getEmployee(), ShiftAssignment::getEmployee),
+						Joiners.filtering((a, b, z) -> z != a && z != b && restBlock(z)
+								&& (a == b ? startOf(z).isBefore(startOf(a)) : startsBetween(a, b, z))))
+				.penalizeConfigurable()
+				.justifyWith((a, b, score) -> a == b
+						? org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score, lastPriorBlock(a), a)
+						: org.optaplanner.core.api.score.stream.DefaultConstraintJustification.of(score, inTimeOrder(a, b)))
+				.indictWith((a, b) -> a == b ? List.of(a) : List.of(a, b))
+				.asConstraint("Minimum rest between shifts");
+	}
+
+	/** The carer's last rest block in their history (latest start), or null. */
+	private static ShiftAssignment lastPriorBlock(ShiftAssignment sa) {
+		ShiftAssignment last = null;
+		for (ShiftAssignment p : sa.getEmployee().getPriorShifts()) {
+			if (restBlock(p) && (last == null || startOf(p).isAfter(startOf(last)))) {
+				last = p;
+			}
+		}
+		return last;
+	}
+
+	/** z starts strictly between the starts of a and b (in either order): a and b are not consecutive. */
+	private static boolean startsBetween(ShiftAssignment a, ShiftAssignment b, ShiftAssignment z) {
+		java.time.LocalDateTime sa = startOf(a), sb = startOf(b), sz = startOf(z);
+		java.time.LocalDateTime lo = sa.isBefore(sb) ? sa : sb, hi = sa.isBefore(sb) ? sb : sa;
+		return sz.isAfter(lo) && sz.isBefore(hi);
 	}
 
 	/**
@@ -873,7 +912,7 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * Consecutiveness is the caller's job. Overlaps return false (the overlap rule owns them).
 	 */
 	public static boolean shortRestPair(ShiftAssignment a, ShiftAssignment b, long minRestMins) {
-		if (minRestMins <= 0 || a == b) {
+		if (minRestMins <= 0 || a == null || b == null || a == b) {
 			return false;
 		}
 		ShiftAssignment first = startOf(a).isAfter(startOf(b)) ? b : a;
@@ -1432,6 +1471,9 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 */
 	public static List<LocalDate> sixOneBreachDays(java.util.Collection<ShiftAssignment> shifts) {
 		List<LocalDate> out = new ArrayList<>();
+		if (longestRun(shifts) < 7) {
+			return out;
+		}
 		for (WorkRun r : workRuns(shifts)) {
 			if (!r.liveInWeek()) {
 				for (LocalDate d = r.first().plusDays(6); !d.isAfter(r.last()); d = d.plusDays(1)) {
@@ -1444,6 +1486,9 @@ public class RotaConstraintProvider implements ConstraintProvider {
 
 	public static int sixOneBreaches(java.util.Collection<ShiftAssignment> shifts) {
 		int n = 0;
+		if (longestRun(shifts) < 7) {
+			return 0;
+		}
 		for (WorkRun r : workRuns(shifts)) {
 			if (!r.liveInWeek() && r.days() > 6) {
 				n += r.days() - 6;
@@ -1458,8 +1503,8 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 */
 	public static List<LocalDate> liveInRestBreachDays(java.util.Collection<ShiftAssignment> shifts, int daysOff) {
 		List<LocalDate> out = new ArrayList<>();
-		if (daysOff <= 0) {
-			return out;
+		if (daysOff <= 0 || longestRun(shifts) < LIVE_IN_WEEK_DAYS) {
+			return out; // no live-in week without 7 days in a row
 		}
 		java.util.TreeMap<LocalDate, List<ShiftAssignment>> byDate = byDate(shifts);
 		for (WorkRun r : workRuns(byDate)) {
@@ -1476,6 +1521,48 @@ public class RotaConstraintProvider implements ConstraintProvider {
 
 	public static int liveInRestBreaches(java.util.Collection<ShiftAssignment> shifts, int daysOff) {
 		return liveInRestBreachDays(shifts, daysOff).size();
+	}
+
+	/**
+	 * Most days in a row worked (any shift). Cheap: day numbers in a small sorted array, so the
+	 * rules above only build runs and live-in days for a carer who reaches 7.
+	 */
+	static int longestRun(java.util.Collection<ShiftAssignment> shifts) {
+		long[] days = new long[shifts.size()];
+		int n = 0;
+		for (ShiftAssignment sa : shifts) {
+			if (sa != null && sa.getShift() != null && sa.getShift().getShiftStart() != null) {
+				days[n++] = sa.getShift().getShiftStart().toEpochDay();
+			}
+		}
+		java.util.Arrays.sort(days, 0, n);
+		int best = n == 0 ? 0 : 1, run = 1;
+		for (int i = 1; i < n; i++) {
+			if (days[i] == days[i - 1]) {
+				continue;
+			}
+			run = days[i] == days[i - 1] + 1 ? run + 1 : 1;
+			best = Math.max(best, run);
+		}
+		return best;
+	}
+
+	/**
+	 * Some week over the carer's max counting every shift, sleep-ins included, history too. Leaving
+	 * a live-in week's nights out only lowers a week, so when this is false nothing is over.
+	 */
+	private static boolean anyWeekOverCountingAll(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
+		long capMins = emp.getMaxHrs().longValue() * 60;
+		Map<YearWeek, Long> mins = new java.util.HashMap<>(8);
+		for (java.util.Collection<ShiftAssignment> part : List.of(emp.getPriorShifts(), shifts)) {
+			for (ShiftAssignment sa : part) {
+				if (sa.getShift() != null && sa.getShift().getShiftStart() != null
+						&& mins.merge(YearWeek.from(sa.getShift().getShiftStart()), sa.getShift().getDurationInMins(), Long::sum) > capMins) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// ========== ACROSS THE PERIOD START ==========
@@ -1579,6 +1666,9 @@ public class RotaConstraintProvider implements ConstraintProvider {
 		if (emp == null || emp.getMaxHrs() == null) {
 			return 0;
 		}
+		if (!anyWeekOverCountingAll(emp, shifts)) {
+			return 0;
+		}
 		long capMins = emp.getMaxHrs().longValue() * 60;
 		return weeklyMinutes(emp, shifts, Set.of()).values().stream().mapToLong(m -> Math.max(0, m - capMins)).sum();
 	}
@@ -1586,6 +1676,9 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	/** Weeks (their Monday) in which the carer is over their max hours, exactly as scored. */
 	public static List<LocalDate> weeksOverMax(Employee emp, java.util.Collection<ShiftAssignment> shifts) {
 		if (emp == null || emp.getMaxHrs() == null) {
+			return List.of();
+		}
+		if (!anyWeekOverCountingAll(emp, shifts)) {
 			return List.of();
 		}
 		long capMins = emp.getMaxHrs().longValue() * 60;

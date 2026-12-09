@@ -224,6 +224,12 @@ class PeriodBoundaryTest {
 		assertTrue(pairs.get(0).firstIsHistory());
 		assertEquals(Map.of(), matches(c, new ArrayList<>(List.of(at(-1, "WALKER", ShiftType.DAY, 8, 20))),
 				new ArrayList<>(List.of(at(0, "LAVENDER", ShiftType.LONG_DAY, 7, 22)))), "to 20:00: 11 hours");
+		// Tuesday listed first: only Monday, the carer's first shift, is measured from Sunday
+		List<ShiftAssignment> monTue = new ArrayList<>(List.of(at(1, "LAVENDER", ShiftType.DAY, 8, 20),
+				at(0, "LAVENDER", ShiftType.LONG_DAY, 7, 22)));
+		assertEquals(2L, matches(c, new ArrayList<>(List.of(at(-1, "WALKER", ShiftType.DAY, 8, 22))), monTue)
+				.get("Minimum rest between shifts"), "Sunday to Monday 9 h, Monday to Tuesday 10 h");
+		assertEquals(2, RotaConstraintProvider.shortRestPairs(c, monTue, 11 * 60).size(), "save check agrees");
 	}
 
 	@Test
