@@ -1,6 +1,7 @@
 package com.midco.rota.service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +102,10 @@ public class PayCycleDataService {
 			int shiftCount = 0;
 			Long rotaId = null;
 			String reqStatus = "PENDING";
+			// A solve still to finish: when it was asked for, so the card can show how long it has been going.
+			LocalDateTime requestedAt = matches.stream().filter(r -> !r.isCompleted())
+					.map(DeferredSolveRequest::getCreatedAt).filter(Objects::nonNull)
+					.max(LocalDateTime::compareTo).orElse(null);
 
 			Map<ShiftType, Integer> shiftStats = new HashMap<>();
 			Map<String, Integer> shiftAssignmentStats = new HashMap<>();
@@ -124,7 +129,7 @@ public class PayCycleDataService {
 			}
 			return PayCycleRow.builder()
 					.withCore(row.getId(), row.getName(), row.getStartDate(), row.getEndDate(), row.getLocation())
-					.withSolveRequest(hasRequest).withSolevReqStatus(reqStatus)
+					.withSolveRequest(hasRequest).withSolevReqStatus(reqStatus).withSolveRequestedAt(requestedAt)
 					.withStats(empCount, locCount, shiftCount, rotaId, shiftStats)
 					.withShiftAssignmentStats(shiftAssignmentStats).build();
 

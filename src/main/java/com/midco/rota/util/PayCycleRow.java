@@ -1,6 +1,7 @@
 package com.midco.rota.util;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -12,6 +13,8 @@ public class PayCycleRow {
 	private LocalDate endDate;
 	private boolean hasSolveRequest;
 	private String solevReqStatus;
+	/** When the solve still to finish was asked for (Generate / Re-Generate), else null. */
+	private LocalDateTime solveRequestedAt;
 	private Integer employeeCount;
 	private Integer locationCount;
 	private Integer shiftCount;
@@ -33,6 +36,7 @@ public class PayCycleRow {
 		this.location=builder.location;
 		this.rotaId=builder.rotaId;
 		this.solevReqStatus=builder.solevReqStatus;
+		this.solveRequestedAt=builder.solveRequestedAt;
 	}
 	
 	public static Builder builder() {
@@ -47,6 +51,7 @@ public class PayCycleRow {
 		private LocalDate endDate;
 		private boolean hasSolveRequest;
 		private String solevReqStatus;
+		private LocalDateTime solveRequestedAt;
 		private Integer employeeCount;
 		private Integer locationCount;
 		private Integer shiftCount;
@@ -68,6 +73,11 @@ public class PayCycleRow {
 			return this;
 		}public Builder withSolevReqStatus(String status) {
 			this.solevReqStatus = status;
+			return this;
+		}
+
+		public Builder withSolveRequestedAt(LocalDateTime requestedAt) {
+			this.solveRequestedAt = requestedAt;
 			return this;
 		}
 
@@ -135,5 +145,9 @@ public class PayCycleRow {
 	}
 	public String getSolevReqStatus() {
 		return solevReqStatus;
+	}
+
+	public LocalDateTime getSolveRequestedAt() {
+		return solveRequestedAt;
 	}
 }
