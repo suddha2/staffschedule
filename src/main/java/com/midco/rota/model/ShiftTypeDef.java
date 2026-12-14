@@ -73,6 +73,10 @@ public class ShiftTypeDef {
     @Column(name = "last_resort", nullable = false)
     private boolean lastResort = false;
 
+    /** Templates of this type over 6 hours worked need a statutory break (V050); off where staff take compensatory rest. */
+    @Column(name = "break_required", nullable = false)
+    private boolean breakRequired = true;
+
     public ShiftTypeDef() {
     }
 
@@ -108,6 +112,9 @@ public class ShiftTypeDef {
 
     public boolean isCountsAsLocationCoverage() { return countsAsLocationCoverage; }
     public void setCountsAsLocationCoverage(boolean v) { this.countsAsLocationCoverage = v; }
+
+    public boolean isBreakRequired() { return breakRequired; }
+    public void setBreakRequired(boolean v) { this.breakRequired = v; }
 
     public boolean isPaidHours() { return paidHours; }
     public void setPaidHours(boolean v) { this.paidHours = v; }

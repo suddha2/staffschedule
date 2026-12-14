@@ -20,7 +20,8 @@ import com.midco.rota.repository.SolverTuningSettingRepository;
  * <ul>
  * <li>start and end set and different; the break shorter than the shift;</li>
  * <li>statutory break: a working shift over {@code statutoryBreakAfterMinutes} after its break
- * needs at least {@code statutoryBreakMinutes} of break (solver_tuning, 360 and 20);</li>
+ * needs at least {@code statutoryBreakMinutes} of break (solver_tuning, 360 and 20), unless its
+ * shift type is marked as not needing one (V050, compensatory rest instead);</li>
  * <li>worked hours within the shift type's daily limit ({@code shift_type.max_hours_per_day}),
  * which the solver enforces as a hard rule, so a longer template would never be filled.</li>
  * </ul>
@@ -96,7 +97,8 @@ public class ShiftTemplateRules {
 		}
 		long worked = span - brk;
 		String code = t.getShiftTypeCode();
-		if (code != null && ShiftTypeMeta.countsAsWork(code) && worked > breakAfterMinutes && brk < minBreakMinutes) {
+		if (code != null && ShiftTypeMeta.countsAsWork(code) && ShiftTypeMeta.breakRequired(code)
+				&& worked > breakAfterMinutes && brk < minBreakMinutes) {
 			out.add("A " + hm(span) + " shift needs a break of at least " + hm(minBreakMinutes)
 					+ " (statutory break for more than " + hm(breakAfterMinutes) + " worked)"
 					+ (brk == 0 ? "." : "; " + hm(brk) + " is entered."));

@@ -78,6 +78,17 @@ class ShiftTemplateRulesTest {
 	}
 
 	@Test
+	void aTypeMarkedNoBreakSavesWithoutOneButKeepsItsDailyLimit() {
+		ShiftTypeDef wn = type("WAKING_NIGHT", true, 12);
+		wn.setBreakRequired(false); // compensatory rest instead (V050)
+		ShiftTypeMeta.load(List.of(wn));
+		assertEquals(List.of(), rules.problems(t("WAKING_NIGHT", "20:00", "08:00", 0)));
+		List<String> p = rules.problems(t("WAKING_NIGHT", "20:00", "09:00", 0));
+		assertEquals(1, p.size(), p.toString());
+		assertTrue(p.get(0).contains("over the 12 h daily limit"), p.get(0));
+	}
+
+	@Test
 	void anHourBreakBringsItToTwelveHoursAndIsAccepted() {
 		assertEquals(List.of(), rules.problems(t("WAKING_NIGHT", "20:00", "09:00", 60)));
 	}

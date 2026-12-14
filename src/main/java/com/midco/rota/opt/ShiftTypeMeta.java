@@ -159,6 +159,12 @@ public class ShiftTypeMeta {
         return d != null ? d.getMaxPerWeek() : Fallback.maxPerWeek(code);
     }
 
+    /** True when a long template of this type must have a statutory break (V050); unknown types do. */
+    public static boolean breakRequired(String code) {
+        ShiftTypeDef d = def(code);
+        return d == null || d.isBreakRequired();
+    }
+
     /** True when this type is least-favourable to assign (last resort, e.g. FLOATING). */
     public static boolean lastResort(String code) {
         ShiftTypeDef d = def(code);

@@ -135,6 +135,7 @@ public class ShiftTypeController {
         def.setMaxHoursPerDay(body.getMaxHoursPerDay());
         def.setMaxPerWeek(body.getMaxPerWeek());
         def.setLastResort(body.isLastResort());
+        def.setBreakRequired(body.isBreakRequired());
     }
 
     /** Returns an error message when the body is invalid, or null when it is fine. */
