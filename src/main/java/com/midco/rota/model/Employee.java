@@ -207,6 +207,22 @@ public class Employee {
 	@JsonIgnore
 	private List<ShiftAssignment> priorShifts = List.of();
 
+	/**
+	 * Per solve (never persisted): this carer's work pattern lines (carer_work_pattern, V051),
+	 * set by WorkPatternService. Empty = none, and the work-pattern rules ignore the carer.
+	 */
+	@Transient
+	@JsonIgnore
+	private List<com.midco.rota.opt.WorkPattern> workPatterns = List.of();
+
+	public List<com.midco.rota.opt.WorkPattern> getWorkPatterns() {
+		return workPatterns;
+	}
+
+	public void setWorkPatterns(List<com.midco.rota.opt.WorkPattern> workPatterns) {
+		this.workPatterns = workPatterns == null ? List.of() : List.copyOf(workPatterns);
+	}
+
 	public List<ShiftAssignment> getPriorShifts() {
 		return priorShifts;
 	}

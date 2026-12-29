@@ -94,6 +94,9 @@ public class RotaController {
 	private com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService;
 
 	@Autowired
+	private com.midco.rota.service.WorkPatternService workPatternService;
+
+	@Autowired
 	private com.midco.rota.service.HouseHistoryService houseHistoryService;
 
 	private final PeriodService periodService;
@@ -793,6 +796,7 @@ public class RotaController {
 			}
 			// The end of the previous rota, as the solve saw it (6:1, live-in days off, rest).
 			priorShiftHistoryService.attach(emps, start);
+			workPatternService.apply(emps, start, end);
 		}
 
 		// People Planner house history, so "Carer new to this house" / "never worked at this
@@ -836,6 +840,7 @@ public class RotaController {
 			for (Employee e : employees) {
 				e.setUnavailableDates(unavailable.get(e.getId()));
 			}
+			workPatternService.apply(employees, startDate, endDate);
 		}
 
 		return solution;

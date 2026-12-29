@@ -58,6 +58,7 @@ public class SolverTrigger {
 	private final EmployeeAvailabilityRepository employeeAvailabilityRepository;
 	private final ContinuitySeedService continuitySeedService;
 	private final com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService;
+	private final com.midco.rota.service.WorkPatternService workPatternService;
 
 	public SolverTrigger(SolverService solverService, DeferredSolveRequestRepository deferredSolveRequestRepository,
 			EmployeeRepository employeeRepository, ShiftTemplateRepository shiftTemplateRepository,
@@ -65,7 +66,8 @@ public class SolverTrigger {
 			SolverConfigService solverConfigService,
 			EmployeeAvailabilityRepository employeeAvailabilityRepository,
 			ContinuitySeedService continuitySeedService,
-			com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService) {
+			com.midco.rota.service.PriorShiftHistoryService priorShiftHistoryService,
+			com.midco.rota.service.WorkPatternService workPatternService) {
 		this.solverService = solverService;
 		this.deferredSolveRequestRepository = deferredSolveRequestRepository;
 		this.employeeRepository = employeeRepository;
@@ -76,6 +78,7 @@ public class SolverTrigger {
 		this.employeeAvailabilityRepository = employeeAvailabilityRepository;
 		this.continuitySeedService = continuitySeedService;
 		this.priorShiftHistoryService = priorShiftHistoryService;
+		this.workPatternService = workPatternService;
 	}
 
 	// Serialises solve scheduling. Without it, two near-simultaneous enqueues
@@ -185,6 +188,9 @@ public class SolverTrigger {
 		// What each carer worked just before the window (last rotas, every region), so 6:1, days off
 		// after a live-in week, minimum rest and the waking-night rule hold across the period start.
 		priorShiftHistoryService.attach(employees, window.start());
+		// Days, houses and shift types each carer never, rarely or usually works. Before pinning, so
+		// pins and carry-overs that break a NEVER line are skipped.
+		workPatternService.apply(employees, window.start(), window.end());
 		// Link LONG_DAY → SLEEP_IN so the shadow-variable listener mirrors employees. Pairing is
 		// structural (house, date, type), so it's done first: pin checks look at the sleep-in too.
 		ShiftAssignmentFactory.linkFollowerPairs(shiftAssignments);

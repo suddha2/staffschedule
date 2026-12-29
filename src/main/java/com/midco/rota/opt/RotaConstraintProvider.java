@@ -46,7 +46,7 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	 * alternating cap so we don't need to inject the rota's period start as a
 	 * problem fact.
 	 */
-	private static final LocalDate PERIOD_ANCHOR = LocalDate.of(2025, 3, 31);
+	static final LocalDate PERIOD_ANCHOR = LocalDate.of(2025, 3, 31);
 
 	/**
 	 * 1..4 week-of-period for the ISO Monday of any date, anchored at
@@ -152,6 +152,8 @@ public class RotaConstraintProvider implements ConstraintProvider {
 				prioritizeHighPriorityLocations(factory),
 				serviceMixTarget(factory), carerNewToHouse(factory), carerNeverWorkedAtHouse(factory),
 				outsideCarerServices(factory), lowerWeightService(factory),
+				carerNeverWorksPattern(factory), carerDoesNotUsuallyWork(factory),
+				offUsualDays(factory), awayFromUsualHouse(factory),
 
 				// Continuity of place
 				minDaysPerLocationPerWeek(factory), maxDaysPerLocationPerWeek(factory),
@@ -341,6 +343,9 @@ public class RotaConstraintProvider implements ConstraintProvider {
 						Joiners.equal(ShiftAssignment::getEmployee),
 						Joiners.equal(sa -> sa.getShift().getShiftTemplate().getId()),
 						Joiners.lessThan(ShiftAssignment::getPlanningId))
+				// Repeating a shift the carer's own pattern rules out is not a stable week; without this
+				// the reward outweighs the pattern and a two-week rota can never win.
+				.filter((a, b) -> WorkPattern.fits(a.getEmployee(), a) && WorkPattern.fits(b.getEmployee(), b))
 				.rewardConfigurable()
 				.asConstraint("Weekly pattern consistency");
 	}
@@ -429,8 +434,8 @@ public class RotaConstraintProvider implements ConstraintProvider {
 	}
 
 	/**
-	 * Which of the carer's restrictions this shift breaks ("day", "shift type", "service"), or
-	 * null. A long day's paired sleep-in is checked too, since it mirrors the long day's carer.
+	 * Which of the carer's restrictions this shift breaks ("day", "shift type", "service", or a
+	 * NEVER line of their work pattern), or null. A long day's paired sleep-in is checked too, since it mirrors the long day's carer.
 	 */
 	public static String restrictionBroken(Employee emp, ShiftAssignment sa) {
 		List<ShiftTemplate> templates = new ArrayList<>();
@@ -448,6 +453,10 @@ public class RotaConstraintProvider implements ConstraintProvider {
 			if (isRestrictedService(emp, t)) {
 				return "service";
 			}
+		}
+		if (WorkPattern.never(emp, sa) || (sa instanceof WorkShiftAssignment work && work.getPairedFollower() != null
+				&& WorkPattern.never(emp, work.getPairedFollower()))) {
+			return "day, house or shift type (work pattern)";
 		}
 		return null;
 	}
@@ -1291,6 +1300,40 @@ public class RotaConstraintProvider implements ConstraintProvider {
 			return 0;
 		}
 		return Math.max(0, 100 - Math.min(100, emp.getServiceWeightage(t.getLocation())));
+	}
+
+	/**
+	 * Work patterns (carer_work_pattern, V051). Four rules, weights and hard/soft in
+	 * constraint_setting: a pattern confirmed as never worked, a day or a shift type at a house
+	 * the carer doesn't normally do, a day outside their usual days (2- and 4-week rotas
+	 * included), and a day they are normally at another house. See {@link WorkPattern}.
+	 */
+	private Constraint carerNeverWorksPattern(ConstraintFactory factory) {
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> WorkPattern.never(sa.getEmployee(), sa))
+				.penalizeConfigurable()
+				.asConstraint("Carer never works this pattern");
+	}
+
+	private Constraint carerDoesNotUsuallyWork(ConstraintFactory factory) {
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> WorkPattern.avoided(sa.getEmployee(), sa))
+				.penalizeConfigurable()
+				.asConstraint("Carer does not usually work this");
+	}
+
+	private Constraint offUsualDays(ConstraintFactory factory) {
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> WorkPattern.offUsualDays(sa.getEmployee(), sa))
+				.penalizeConfigurable()
+				.asConstraint("Off the carer's usual days");
+	}
+
+	private Constraint awayFromUsualHouse(ConstraintFactory factory) {
+		return factory.forEach(ShiftAssignment.class)
+				.filter(sa -> WorkPattern.awayFromUsualHouse(sa.getEmployee(), sa))
+				.penalizeConfigurable()
+				.asConstraint("Away from the usual house for the day");
 	}
 
 	/** A shift that requires the SHIFT_LEAD skill. */

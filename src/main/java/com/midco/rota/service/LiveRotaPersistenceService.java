@@ -36,14 +36,16 @@ public class LiveRotaPersistenceService {
 	private final EmployeeRepository employeeRepository;
 	private final EmployeeAvailabilityRepository employeeAvailabilityRepository;
 	private final PriorShiftHistoryService priorShiftHistoryService;
+	private final WorkPatternService workPatternService;
 
 	public LiveRotaPersistenceService(RotaRepository rotaRepository, EmployeeRepository employeeRepository,
 			EmployeeAvailabilityRepository employeeAvailabilityRepository,
-			PriorShiftHistoryService priorShiftHistoryService) {
+			PriorShiftHistoryService priorShiftHistoryService, WorkPatternService workPatternService) {
 		this.rotaRepository = rotaRepository;
 		this.employeeRepository = employeeRepository;
 		this.employeeAvailabilityRepository = employeeAvailabilityRepository;
 		this.priorShiftHistoryService = priorShiftHistoryService;
+		this.workPatternService = workPatternService;
 	}
 
 	/**
@@ -111,6 +113,7 @@ public class LiveRotaPersistenceService {
 			}
 			// What each carer worked just before the rota, so the rules see across its start.
 			priorShiftHistoryService.attach(employees, start);
+			workPatternService.apply(employees, start, end);
 		}
 	}
 

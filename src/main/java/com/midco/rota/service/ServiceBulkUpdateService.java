@@ -272,6 +272,9 @@ public class ServiceBulkUpdateService {
 			jdbc.queryForList("select p.id, p.location from employee_schedule_patterns p join employee e on e.id = p.employee_id "
 					+ "where e.preferred_region = ? and btrim(p.location) = ?", region, name)
 					.forEach(r -> changes.add(new Change("employee_schedule_patterns", str(r, "id"), "location", str(r, "location"), target, null)));
+			jdbc.queryForList("select w.id, w.location from carer_work_pattern w join employee e on e.id = w.employee_id "
+					+ "where e.preferred_region = ? and upper(btrim(w.location)) = upper(?)", region, name)
+					.forEach(r -> changes.add(new Change("carer_work_pattern", str(r, "id"), "location", str(r, "location"), target, null)));
 			jdbc.queryForList("select id, service from publish_log where btrim(service) = ? and rota_id in "
 					+ "(select rota_id from deferred_solve_request where region = ?)", name, region)
 					.forEach(r -> changes.add(new Change("publish_log", str(r, "id"), "service", str(r, "service"), target, null)));
@@ -329,7 +332,7 @@ public class ServiceBulkUpdateService {
 
 	private static ServiceBulkPreview summarise(List<Change> changes, List<String> warnings) {
 		return new ServiceBulkPreview(count(changes, "shift_templates"), carers(changes, "preferred_service"),
-				carers(changes, "restricted_service"), count(changes, "service_location"), count(changes, "employee_schedule_patterns"),
+				carers(changes, "restricted_service"), count(changes, "service_location"), count(changes, "employee_schedule_patterns") + count(changes, "carer_work_pattern"),
 				count(changes, "publish_log"), count(changes, "carer_house_history"), warnings);
 	}
 
@@ -345,6 +348,9 @@ public class ServiceBulkUpdateService {
 		return switch (table) {
 			case "carer_house_history" -> jdbc.queryForList("select location from carer_house_history where employee_id = ? and location = ?",
 					String.class, Long.parseLong(rowId), value).stream().findFirst().orElse(null);
+			// a carer's pattern may have been edited since, which removes the row
+			case "carer_work_pattern" -> jdbc.queryForList("select location from carer_work_pattern where id = ?", String.class,
+					Long.parseLong(rowId)).stream().findFirst().orElse(null);
 			case "service_location", "shift_templates" -> "active".equals(column)
 					? String.valueOf(jdbc.queryForObject("select active from " + table + " where id = ?", Boolean.class, Long.parseLong(rowId)))
 					: jdbc.queryForObject("select " + safeColumn(table, column) + " from " + table + " where id = ?", String.class,
@@ -369,7 +375,7 @@ public class ServiceBulkUpdateService {
 	private static String safeColumn(String table, String column) {
 		boolean allowed = switch (table) {
 			case "employee" -> Set.of("preferred_service", "restricted_service").contains(column);
-			case "shift_templates", "employee_schedule_patterns" -> "location".equals(column);
+			case "shift_templates", "employee_schedule_patterns", "carer_work_pattern" -> "location".equals(column);
 			case "publish_log" -> "service".equals(column);
 			case "service_location" -> "staffrota_location".equals(column);
 			default -> false;

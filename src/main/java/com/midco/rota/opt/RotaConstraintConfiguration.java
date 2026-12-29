@@ -265,6 +265,19 @@ public class RotaConstraintConfiguration {
 	@ConstraintWeight("Lower-weight service")
 	private HardSoftLongScore lowerWeightService = HardSoftLongScore.ZERO;
 
+	// Work patterns (V051). Weights and hard/soft in constraint_setting; ZERO only registers each rule.
+	@ConstraintWeight("Carer never works this pattern")
+	private HardSoftLongScore carerNeverWorksPattern = HardSoftLongScore.ZERO;
+
+	@ConstraintWeight("Carer does not usually work this")
+	private HardSoftLongScore carerDoesNotUsuallyWork = HardSoftLongScore.ZERO;
+
+	@ConstraintWeight("Off the carer's usual days")
+	private HardSoftLongScore offUsualDays = HardSoftLongScore.ZERO;
+
+	@ConstraintWeight("Away from the usual house for the day")
+	private HardSoftLongScore awayFromUsualHouse = HardSoftLongScore.ZERO;
+
 	@ConstraintWeight("Penalize overloading individual employees")
 	private HardSoftLongScore overloadingEmployees = HardSoftLongScore.ofSoft(100);
 
@@ -459,6 +472,15 @@ public class RotaConstraintConfiguration {
 	public void setConsecutiveDaysSameLocation(HardSoftLongScore v) { this.consecutiveDaysSameLocation = v; }
 	public HardSoftLongScore getContinuityKeepSeededCarer() { return continuityKeepSeededCarer; }
 	public void setContinuityKeepSeededCarer(HardSoftLongScore v) { this.continuityKeepSeededCarer = v; }
+
+	public HardSoftLongScore getCarerNeverWorksPattern() { return carerNeverWorksPattern; }
+	public void setCarerNeverWorksPattern(HardSoftLongScore v) { this.carerNeverWorksPattern = v; }
+	public HardSoftLongScore getCarerDoesNotUsuallyWork() { return carerDoesNotUsuallyWork; }
+	public void setCarerDoesNotUsuallyWork(HardSoftLongScore v) { this.carerDoesNotUsuallyWork = v; }
+	public HardSoftLongScore getOffUsualDays() { return offUsualDays; }
+	public void setOffUsualDays(HardSoftLongScore v) { this.offUsualDays = v; }
+	public HardSoftLongScore getAwayFromUsualHouse() { return awayFromUsualHouse; }
+	public void setAwayFromUsualHouse(HardSoftLongScore v) { this.awayFromUsualHouse = v; }
 
 	public HardSoftLongScore getWeeklyPatternConsistency() { return weeklyPatternConsistency; }
 	public void setWeeklyPatternConsistency(HardSoftLongScore v) { this.weeklyPatternConsistency = v; }
