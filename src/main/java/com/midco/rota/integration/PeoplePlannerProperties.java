@@ -34,6 +34,13 @@ public class PeoplePlannerProperties {
 	private int lookbackDays = 30;
 	private int lookaheadDays = 120;
 
+	/**
+	 * Address and key of the shifts (ServiceDuty) stream, for work pattern suggestions. Each stream
+	 * has its own key. Independent of {@code enabled}: the download is on when both are set.
+	 */
+	private String shiftsUrl;
+	private String shiftsKey;
+
 	public boolean isEnabled() {
 		return enabled;
 	}
@@ -88,5 +95,21 @@ public class PeoplePlannerProperties {
 
 	public void setLookaheadDays(int lookaheadDays) {
 		this.lookaheadDays = lookaheadDays;
+	}
+
+	public String getShiftsUrl() {
+		return shiftsUrl;
+	}
+
+	public void setShiftsUrl(String shiftsUrl) {
+		this.shiftsUrl = shiftsUrl;
+	}
+
+	public String getShiftsKey() {
+		return shiftsKey;
+	}
+
+	public void setShiftsKey(String shiftsKey) {
+		this.shiftsKey = shiftsKey;
 	}
 }

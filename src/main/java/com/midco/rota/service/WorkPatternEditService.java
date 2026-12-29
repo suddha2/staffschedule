@@ -46,7 +46,7 @@ public class WorkPatternEditService {
 	public List<CarerWorkPattern> list(String region) {
 		Map<Integer, List<Line>> lines = new HashMap<>();
 		jdbc.query("select w.* from carer_work_pattern w join employee e on e.id = w.employee_id "
-				+ "where e.active and e.preferred_region = ? order by w.id",
+				+ "where e.active and e.preferred_region = ? and w.status <> 'DISMISSED' order by w.id",
 				rs -> { lines.computeIfAbsent(rs.getInt("employee_id"), k -> new ArrayList<>()).add(line(rs)); }, region);
 		return jdbc.query("select id, btrim(first_name || ' ' || coalesce(last_name, '')) carer, contract_type, restricted_days, "
 				+ "restricted_shifts from employee where active and preferred_region = ? order by carer, id",
@@ -89,8 +89,17 @@ public class WorkPatternEditService {
 			}
 		}
 		checkNames(added);
-		stored.keySet().stream().filter(id -> !kept.contains(id))
-				.forEach(id -> jdbc.update("delete from carer_work_pattern where id = ?", id));
+		for (Line gone : stored.values()) {
+			if (kept.contains(gone.id())) {
+				continue;
+			}
+			if ("SUGGESTED".equals(gone.status())) { // remembered, so it isn't suggested again
+				jdbc.update("update carer_work_pattern set status = 'DISMISSED', updated_by = ?, updated_at = now() where id = ?",
+						user, gone.id());
+			} else {
+				jdbc.update("delete from carer_work_pattern where id = ?", gone.id());
+			}
+		}
 		for (Line l : added) {
 			jdbc.update("insert into carer_work_pattern (employee_id, strength, day_of_week, cycle_weeks, week_of_cycle, location, "
 					+ "shift_type, source, status, note, valid_from, valid_to, updated_by, updated_at) "
@@ -102,7 +111,7 @@ public class WorkPatternEditService {
 	}
 
 	private List<Line> stored(int employeeId) {
-		return jdbc.query("select * from carer_work_pattern where employee_id = ? order by id", (rs, i) -> line(rs), employeeId);
+		return jdbc.query("select * from carer_work_pattern where employee_id = ? and status <> 'DISMISSED' order by id", (rs, i) -> line(rs), employeeId);
 	}
 
 	/** Refuses lines that make no sense or contradict each other, before anything is changed. */
@@ -172,7 +181,8 @@ public class WorkPatternEditService {
 		return s == null || s.isBlank() ? null : s.trim();
 	}
 
-	private static List<Object> content(Line l) {
+	/** What a line says, whoever set it and whatever its note. */
+	static List<Object> content(Line l) {
 		return Arrays.asList(l.strength(), l.day(), l.cycleWeeks(), l.weekOfCycle(),
 				l.location() == null ? null : l.location().trim().toUpperCase(), l.shiftType(), l.validFrom(), l.validTo());
 	}
@@ -185,7 +195,7 @@ public class WorkPatternEditService {
 		return csv == null ? List.of() : Arrays.stream(csv.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
 	}
 
-	private static Line line(ResultSet rs) throws SQLException {
+	static Line line(ResultSet rs) throws SQLException {
 		return new Line(rs.getLong("id"), rs.getString("strength"), rs.getString("day_of_week"), rs.getInt("cycle_weeks"),
 				rs.getInt("week_of_cycle"), rs.getString("location"), rs.getString("shift_type"), rs.getString("status"),
 				rs.getString("source"), rs.getString("note"), rs.getObject("valid_from", LocalDate.class),

@@ -109,7 +109,19 @@ class WorkPatternEditServiceTest {
 	@Test
 	void changingASuggestionReplacesItAsConfirmed() {
 		svc.save(7, List.of(5L), List.of(line(5L, "NEVER", "MONDAY", 1, 1, null, null, "SUGGESTED")), "ops");
-		verify(jdbc).update(contains("delete from carer_work_pattern"), eq(5L));
+		verify(jdbc).update(contains("status = 'DISMISSED'"), eq("ops"), eq(5L));
 		verify(jdbc).update(contains("'OPS', 'CONFIRMED'"), any(Object[].class));
+	}
+
+	@Test
+	void aDismissedSuggestionIsRememberedButAConfirmedLineIsDeleted() {
+		svc.save(7, List.of(5L), List.of(), "ops");
+		verify(jdbc).update(contains("status = 'DISMISSED'"), eq("ops"), eq(5L));
+		verify(jdbc, never()).update(contains("delete"), any(Object[].class));
+
+		when(jdbc.query(contains("carer_work_pattern"), org.mockito.ArgumentMatchers.<RowMapper<Line>>any(), anyInt()))
+				.thenReturn(List.of(line(6L, "AVOID", "MONDAY", 1, 1, null, null, "CONFIRMED")));
+		svc.save(7, List.of(6L), List.of(), "ops");
+		verify(jdbc).update(contains("delete from carer_work_pattern"), eq(6L));
 	}
 }

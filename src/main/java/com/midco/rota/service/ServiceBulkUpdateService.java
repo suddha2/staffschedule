@@ -275,6 +275,10 @@ public class ServiceBulkUpdateService {
 			jdbc.queryForList("select w.id, w.location from carer_work_pattern w join employee e on e.id = w.employee_id "
 					+ "where e.preferred_region = ? and upper(btrim(w.location)) = upper(?)", region, name)
 					.forEach(r -> changes.add(new Change("carer_work_pattern", str(r, "id"), "location", str(r, "location"), target, null)));
+			// which People Planner house it is (V052); when merging, a house already linked to the target needs no second row
+			jdbc.queryForList("select h.id, h.location from pp_house h where upper(btrim(h.location)) = upper(?) and not exists "
+					+ "(select 1 from pp_house t where t.pp_location_id = h.pp_location_id and t.location = ?)", name, target)
+					.forEach(r -> changes.add(new Change("pp_house", str(r, "id"), "location", str(r, "location"), target, null)));
 			jdbc.queryForList("select id, service from publish_log where btrim(service) = ? and rota_id in "
 					+ "(select rota_id from deferred_solve_request where region = ?)", name, region)
 					.forEach(r -> changes.add(new Change("publish_log", str(r, "id"), "service", str(r, "service"), target, null)));
@@ -375,7 +379,7 @@ public class ServiceBulkUpdateService {
 	private static String safeColumn(String table, String column) {
 		boolean allowed = switch (table) {
 			case "employee" -> Set.of("preferred_service", "restricted_service").contains(column);
-			case "shift_templates", "employee_schedule_patterns", "carer_work_pattern" -> "location".equals(column);
+			case "shift_templates", "employee_schedule_patterns", "carer_work_pattern", "pp_house" -> "location".equals(column);
 			case "publish_log" -> "service".equals(column);
 			case "service_location" -> "staffrota_location".equals(column);
 			default -> false;
