@@ -39,5 +39,6 @@
          (req 242), 120 s each: not consistently better (lower score on Barnet; higher score
          but 17 more unfilled shifts on Hertfordshire), so the defaults stay. To try custom
          phases, declare <constructionHeuristic>/<localSearch> directly under <solver> and
-         re-run that comparison before switching. -->
+         re-run that comparison before switching. CONTINUITY solves replace these defaults with
+         simulated annealing in code: see OptaPlannerConfig.continuitySolverConfig(). -->
 </solver>

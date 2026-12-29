@@ -8,11 +8,13 @@ import org.optaplanner.core.api.solver.SolverManager;
 import org.optaplanner.core.api.solver.SolverStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import com.midco.rota.controller.AuthController;
 import com.midco.rota.model.DeferredSolveRequest;
 import com.midco.rota.model.Rota;
+import com.midco.rota.opt.SolveProfile;
 import com.midco.rota.repository.RotaRepository;
 
 @Service
@@ -22,16 +24,20 @@ public class SolverService {
 	private static final Logger logger = LoggerFactory.getLogger(SolverService.class);
 
 	private final SolverManager<Rota, Long> solverManager;
+	private final SolverManager<Rota, Long> continuitySolverManager;
 	private final RosterUpdateService rosterUpdateService;
 	private final ConstraintExplanationService explanationService;
 //	private final DeferredSolveRequestRepository deferredSolveRequestRepository;
 	private final RosterAnalysisService rosterAnalysisService;
 //	private final RotaRepository rotaRepository;
 
-	public SolverService(SolverManager<Rota, Long> solverManager, RosterUpdateService rosterUpdateService,
+	public SolverService(@Qualifier("solverManager") SolverManager<Rota, Long> solverManager,
+			@Qualifier("continuitySolverManager") SolverManager<Rota, Long> continuitySolverManager,
+			RosterUpdateService rosterUpdateService,
 			ConstraintExplanationService explanationService, RosterAnalysisService rosterAnalysisService,
 			RotaRepository rotaRepository, AuthController authController) {
 		this.solverManager = solverManager;
+		this.continuitySolverManager = continuitySolverManager;
 		this.rosterUpdateService = rosterUpdateService;
 		this.explanationService = explanationService;
 //		this.deferredSolveRequestRepository = deferredSolveRequestRepository;
@@ -41,8 +47,10 @@ public class SolverService {
 
 	}
 
+	/** Status of a request on whichever batch solver holds it. */
 	public SolverStatus getSolverStatus(long id) {
-		return this.solverManager.getSolverStatus(id);
+		SolverStatus status = this.solverManager.getSolverStatus(id);
+		return status != SolverStatus.NOT_SOLVING ? status : this.continuitySolverManager.getSolverStatus(id);
 	}
 
 //	public void solveAsync(Rota schedule, Long problemId, DeferredSolveRequest deferredSolveRequest) {
@@ -95,7 +103,11 @@ public class SolverService {
 		// its paired LONG_DAY continuously inside the solver); links are set at load
 		// time. No pre-solve reset or post-solve pairing needed here.
 
-		solverManager.solve(problemId, id -> schedule, bestSolution -> {
+		boolean continuity = SolveProfile.fromString(deferredSolveRequest.getProfile()) == SolveProfile.CONTINUITY;
+		SolverManager<Rota, Long> manager = continuity ? continuitySolverManager : solverManager;
+		logger.info("Request {}: {} search", problemId, continuity ? "continuity (simulated annealing)" : "default");
+
+		manager.solve(problemId, id -> schedule, bestSolution -> {
 			try {
 
 				// ========== PERSIST ==========
