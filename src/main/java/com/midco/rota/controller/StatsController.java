@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -303,10 +304,10 @@ public class StatsController {
 					String start = week.start.format(dateFormat);
 					String end = week.end.format(dateFormat);
 
-					if (week.shiftStats == null)
-						continue;
-
-					for (ShiftTypeStatsDTO stat : week.shiftStats) {
+					// Sleep-ins too, so the sheet's hours add up to the Allocation sheet's.
+					List<ShiftTypeStatsDTO> stats = new ArrayList<>(week.shiftStats);
+					stats.addAll(week.nonWorkStats);
+					for (ShiftTypeStatsDTO stat : stats) {
 						Row row = sheet.createRow(rowIdx++);
 						int col = 0;
 

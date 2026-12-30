@@ -72,11 +72,9 @@ public class PaycycleStatsService {
 			if (template == null)
 				continue;
 
-			// Exclude non-work (e.g. SLEEP_IN shadow) from service statistics — data-driven.
-			if (template.getShiftTypeCode() != null
-					&& !com.midco.rota.opt.ShiftTypeMeta.countsAsWork(template.getShiftTypeCode())) {
-				continue;
-			}
+			// Non-work (e.g. SLEEP_IN) is listed apart from the work shifts — data-driven.
+			boolean work = template.getShiftTypeCode() == null
+					|| com.midco.rota.opt.ShiftTypeMeta.countsAsWork(template.getShiftTypeCode());
 
 			String region = template.getRegion();
 			// Trimmed, so "Alexandra Flat B - LC " and "Alexandra Flat B - LC" are one service.
@@ -118,7 +116,7 @@ public class PaycycleStatsService {
 					});
 
 			// ShiftType DTO
-			List<ShiftTypeStatsDTO> shiftStatsList = weekStats.shiftStats;
+			List<ShiftTypeStatsDTO> shiftStatsList = work ? weekStats.shiftStats : weekStats.nonWorkStats;
 
 			ShiftTypeStatsDTO shiftStats = shiftStatsList.stream().filter(st -> st.shiftType.equals(type)).findFirst()
 					.orElseGet(() -> {
